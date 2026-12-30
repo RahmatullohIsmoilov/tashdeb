@@ -16,7 +16,6 @@
 #include "backend/instruction_info.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -618,19 +617,9 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
     entered_handler_ = false;
     bool others_running = false;
 
-    // Twice the trap flag alone is not enough, and a breakpoint marks the end of the
-    // step. After SYSCALL the CPU traps only behind the next instruction. And handing
-    // an exception to the program moves the thread into the dispatcher in ntdll,
-    // where the trap flag may be lost.
-    const auto start = read_context(thread_id);
-    const std::uint64_t rip = start ? start->Rip : 0;
-    std::array<std::uint8_t, 2> opcode{};
-    const bool is_syscall = read_memory(rip, opcode) && opcode[0] == 0x0F && opcode[1] == 0x05;
-    TempBreakpoint after_syscall(*this, rip + 2);
+    // Handing an exception to the program moves the thread into the dispatcher in
+    // ntdll, and the trap flag may not survive that. A breakpoint there does.
     TempBreakpoint dispatcher(*this, exception_dispatcher_);
-    const auto arm = [&](TempBreakpoint& breakpoint) {
-        breakpoint_ = breakpoint.insert() ? &breakpoint : nullptr;
-    };
     struct ActiveBreakpoint {
         TempBreakpoint*& slot;
         ~ActiveBreakpoint() { slot = nullptr; }
@@ -638,17 +627,13 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
     const auto go = [&] {
         if (open_event_ && open_event_->thread_id == thread_id &&
             open_event_->continue_status == DBG_EXCEPTION_NOT_HANDLED) {
-            (void)after_syscall.remove();
-            arm(dispatcher);
+            breakpoint_ = dispatcher.insert() ? &dispatcher : nullptr;
         }
         resume(others_running ? 0 : thread_id);
     };
 
     if (find(thread_id) == nullptr) {
         others_running = true;  // it ended with ExitThread; only the others are left
-    }
-    if (is_syscall) {
-        arm(after_syscall);
     }
     set_trap_flag(thread_id, true);
     go();
@@ -683,7 +668,7 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
                 (void)rewind(event.thread_id, breakpoint_->address());
                 if (event.thread_id == thread_id) {
                     set_trap_flag(thread_id, false);
-                    entered_handler_ = breakpoint_ == &dispatcher;
+                    entered_handler_ = true;
                     return true;
                 }
                 step_over_breakpoint(event.thread_id, *breakpoint_);
