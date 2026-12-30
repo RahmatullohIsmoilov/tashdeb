@@ -1,0 +1,137 @@
+#pragma once
+
+#include "backend/debug_backend.hpp"
+#include "core/cpu_state.hpp"
+#include "core/trace_timeline.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace tashdeb {
+
+enum class WorkerState : std::uint8_t {
+    NoTarget,  // nothing launched yet, or the last launch failed
+    Stopped,   // the target waits for a command
+    Running,   // a command is executing
+    Exited,    // the target is gone; the timeline is still there
+};
+
+// A copy of everything the UI shows about the worker. It holds no heap memory, so
+// reading it once per frame allocates nothing.
+struct WorkerStatus {
+    WorkerState state = WorkerState::NoTarget;
+    bool trigger_fired = false;    // the last RunUntilTrigger ended on its rule
+    std::optional<StopInfo> last_stop{};  // set if the last command ended on anything but a step
+    double steps_per_second = 0;   // measured, never the requested rate
+    std::uint64_t steps = 0;       // since launch
+    RegisterSet registers{};       // refreshed at each stop and a few times a second in a run
+    std::pair<std::uint64_t, std::uint64_t> user_code_range{};
+    std::uint32_t main_thread_id = 0;
+    std::array<char, 192> message{};  // zero-terminated; empty if there is nothing to say
+};
+
+// Runs the debugger backend on its own thread. Every member function may be called
+// from any thread and returns without waiting for the target.
+//
+// Commands run in the order they were given. Open-ended ones (run_timed, run_burst,
+// run_until_trigger) end when another command arrives. launch(), pause() and stop()
+// also cancel everything given before them.
+class DebugWorker {
+public:
+    explicit DebugWorker(TraceTimeline& timeline);
+    ~DebugWorker();
+    DebugWorker(const DebugWorker&) = delete;
+    DebugWorker& operator=(const DebugWorker&) = delete;
+
+    void launch(std::string exe_path, std::vector<std::string> args = {});
+    void stop();  // ends the target
+    void pause();
+
+    void step_once();
+    // Microscope Mode: evenly spaced steps, normally 0.5 to 10 per second.
+    void run_timed(double target_hz);
+    // Burst Heat Mode: up to target_hz steps per second; 0 = as fast as possible.
+    void run_burst(double target_hz);
+    void run_until_trigger(const BitTriggerRule& rule);
+    // Runs at native speed to the instruction behind the loop. Deeper calls do not count.
+    void collapse_loop(std::uint64_t loop_exit_addr);
+
+    [[nodiscard]] WorkerStatus status() const;
+    // True until every command given so far has finished.
+    [[nodiscard]] bool busy() const;
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Launch {
+        std::string exe_path;
+        std::vector<std::string> args;
+    };
+    struct Terminate {};
+    struct StepOnce {};
+    struct RunSteps {
+        double target_hz = 0;
+        std::chrono::microseconds max_backlog{};
+    };
+    struct RunUntilTrigger {
+        BitTriggerRule rule;
+    };
+    struct CollapseLoop {
+        std::uint64_t exit_addr = 0;
+    };
+    using Command =
+        std::variant<Launch, Terminate, StepOnce, RunSteps, RunUntilTrigger, CollapseLoop>;
+
+    void submit(Command command, bool cancel_earlier);
+    [[nodiscard]] bool should_yield();
+    void sleep_until(Clock::time_point deadline);
+
+    void thread_main(const std::stop_token& stop);
+    void execute(IDebugBackend& backend, const Launch& command);
+    void execute(IDebugBackend& backend, const Terminate& command);
+    void execute(IDebugBackend& backend, const StepOnce& command);
+    void execute(IDebugBackend& backend, const RunSteps& command);
+    void execute(IDebugBackend& backend, const RunUntilTrigger& command);
+    void execute(IDebugBackend& backend, const CollapseLoop& command);
+
+    [[nodiscard]] bool step(IDebugBackend& backend, StepSnapshot& snapshot);
+    void run_to(IDebugBackend& backend, const RunRequest& request, bool is_trigger);
+    void begin_run(IDebugBackend& backend);
+    void end_run(IDebugBackend& backend, const std::string& message,
+                 std::optional<StopInfo> stop = std::nullopt, bool trigger_fired = false);
+    void count_step(const StepSnapshot& snapshot);
+    void publish_rate(Clock::time_point now);
+
+    TraceTimeline& timeline_;
+
+    mutable std::mutex mutex_;  // guards the next four members
+    std::condition_variable_any wake_;
+    std::deque<Command> queue_;
+    bool executing_ = false;
+    WorkerStatus status_;
+
+    std::atomic<bool> pause_flag_{false};
+    std::atomic<bool> has_queued_{false};
+
+    // Used by the worker thread only.
+    bool has_target_ = false;
+    std::uint64_t steps_ = 0;
+    std::uint64_t window_steps_ = 0;
+    Clock::time_point window_start_{};
+
+    std::jthread thread_;  // last, so it starts after and ends before everything else
+};
+
+}  // namespace tashdeb

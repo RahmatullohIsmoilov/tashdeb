@@ -1,0 +1,303 @@
+#include "backend/debug_worker.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace tashdeb {
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr auto kRateWindow = 250ms;
+// Sleeping for less than this costs more accuracy than it brings.
+constexpr auto kShortestSleep = 2ms;
+constexpr double kSlowestHz = 0.01;
+
+}  // namespace
+
+DebugWorker::DebugWorker(TraceTimeline& timeline)
+    : timeline_(timeline), thread_([this](const std::stop_token& stop) { thread_main(stop); }) {}
+
+DebugWorker::~DebugWorker() {
+    {
+        const std::scoped_lock lock(mutex_);
+        queue_.clear();
+        pause_flag_ = true;
+    }
+    thread_.request_stop();
+    wake_.notify_all();
+}
+
+// ---------------------------------------------------------------------------
+// Called from any thread
+// ---------------------------------------------------------------------------
+
+void DebugWorker::submit(Command command, bool cancel_earlier) {
+    {
+        const std::scoped_lock lock(mutex_);
+        if (cancel_earlier) {
+            queue_.clear();
+            pause_flag_ = executing_;
+        }
+        queue_.push_back(std::move(command));
+        has_queued_ = true;
+    }
+    wake_.notify_all();
+}
+
+void DebugWorker::launch(std::string exe_path, std::vector<std::string> args) {
+    submit(Launch{std::move(exe_path), std::move(args)}, true);
+}
+
+void DebugWorker::stop() { submit(Terminate{}, true); }
+
+void DebugWorker::pause() {
+    {
+        const std::scoped_lock lock(mutex_);
+        queue_.clear();
+        has_queued_ = false;
+        pause_flag_ = executing_;
+    }
+    wake_.notify_all();
+}
+
+void DebugWorker::step_once() { submit(StepOnce{}, false); }
+
+void DebugWorker::run_timed(double target_hz) {
+    // After a delay the next step is on time again; missed steps are not made up.
+    submit(RunSteps{std::max(target_hz, kSlowestHz), 0us}, false);
+}
+
+void DebugWorker::run_burst(double target_hz) {
+    // Some sleeps overshoot by 15 ms on Windows. The backlog lets the run catch up.
+    submit(RunSteps{std::max(target_hz, 0.0), 50ms}, false);
+}
+
+void DebugWorker::run_until_trigger(const BitTriggerRule& rule) {
+    submit(RunUntilTrigger{rule}, false);
+}
+
+void DebugWorker::collapse_loop(std::uint64_t loop_exit_addr) {
+    submit(CollapseLoop{loop_exit_addr}, false);
+}
+
+WorkerStatus DebugWorker::status() const {
+    const std::scoped_lock lock(mutex_);
+    return status_;
+}
+
+bool DebugWorker::busy() const {
+    const std::scoped_lock lock(mutex_);
+    return executing_ || !queue_.empty();
+}
+
+// ---------------------------------------------------------------------------
+// Worker thread
+// ---------------------------------------------------------------------------
+
+void DebugWorker::thread_main(const std::stop_token& stop) {
+    // Created, used and destroyed here: ptrace and the Win32 debug API only accept
+    // calls from the thread that launched the target.
+    const std::unique_ptr<IDebugBackend> backend = create_native_backend();
+    backend->set_pause_flag(&pause_flag_);
+
+    for (;;) {
+        std::optional<Command> command;
+        {
+            std::unique_lock lock(mutex_);
+            if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }) ||
+                stop.stop_requested()) {
+                return;
+            }
+            command = std::move(queue_.front());
+            queue_.pop_front();
+            has_queued_ = !queue_.empty();
+            executing_ = true;
+            pause_flag_ = false;
+        }
+        std::visit([&](const auto& c) { execute(*backend, c); }, *command);
+        const std::scoped_lock lock(mutex_);
+        executing_ = false;
+        // The destructor's request must survive until the stop token is checked.
+        pause_flag_ = stop.stop_requested();
+    }
+}
+
+bool DebugWorker::should_yield() {
+    return pause_flag_.load(std::memory_order_acquire) ||
+           has_queued_.load(std::memory_order_acquire);
+}
+
+void DebugWorker::sleep_until(Clock::time_point deadline) {
+    std::unique_lock lock(mutex_);
+    (void)wake_.wait_until(lock, deadline, [this] { return should_yield(); });
+}
+
+void DebugWorker::begin_run(IDebugBackend& backend) {
+    window_steps_ = 0;
+    window_start_ = Clock::now();
+    const std::scoped_lock lock(mutex_);
+    status_.state = WorkerState::Running;
+    status_.trigger_fired = false;
+    status_.last_stop.reset();
+    status_.steps_per_second = 0;
+    status_.message = {};
+    status_.main_thread_id = backend.main_thread_id();
+}
+
+void DebugWorker::end_run(IDebugBackend& backend, const std::string& message,
+                          std::optional<StopInfo> stop, bool trigger_fired) {
+    publish_rate(Clock::now());
+    const auto registers = backend.registers();
+    const std::scoped_lock lock(mutex_);
+    if (backend.is_running()) {
+        status_.state = WorkerState::Stopped;
+    } else {
+        status_.state = has_target_ ? WorkerState::Exited : WorkerState::NoTarget;
+    }
+    if (registers) {
+        status_.registers = *registers;
+    }
+    status_.steps = steps_;
+    status_.last_stop = stop;
+    status_.trigger_fired = trigger_fired;
+    status_.user_code_range = backend.user_code_range();
+    status_.main_thread_id = backend.main_thread_id();
+    status_.message = {};
+    const std::size_t length = std::min(message.size(), status_.message.size() - 1);
+    std::copy_n(message.data(), length, status_.message.data());
+}
+
+void DebugWorker::publish_rate(Clock::time_point now) {
+    const double seconds = std::chrono::duration<double>(now - window_start_).count();
+    const std::scoped_lock lock(mutex_);
+    status_.steps = steps_;
+    if (window_steps_ > 0 && seconds > 0) {
+        status_.steps_per_second = static_cast<double>(window_steps_) / seconds;
+    }
+}
+
+void DebugWorker::count_step(const StepSnapshot& snapshot) {
+    ++steps_;
+    ++window_steps_;
+    const auto now = Clock::now();
+    if (now - window_start_ >= kRateWindow) {
+        publish_rate(now);
+        window_start_ = now;
+        window_steps_ = 0;
+        const std::scoped_lock lock(mutex_);
+        status_.registers = snapshot.curr_regs;
+    }
+}
+
+bool DebugWorker::step(IDebugBackend& backend, StepSnapshot& snapshot) {
+    std::string error;
+    if (!backend.step_instruction(snapshot, error)) {
+        end_run(backend, error, backend.last_stop());
+        return false;
+    }
+    timeline_.push(snapshot);
+    count_step(snapshot);
+    return true;
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const Launch& command) {
+    begin_run(backend);
+    timeline_.clear();
+    steps_ = 0;
+    std::string error;
+    has_target_ = backend.launch(command.exe_path, command.args, error);
+    if (has_target_) {
+        end_run(backend, "");
+    } else {
+        end_run(backend, error, backend.last_stop());
+    }
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const Terminate&) {
+    begin_run(backend);
+    const bool was_running = backend.is_running();
+    backend.terminate();
+    end_run(backend, was_running ? "stopped by the user" : "");
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const StepOnce&) {
+    begin_run(backend);
+    StepSnapshot snapshot;
+    if (step(backend, snapshot)) {
+        end_run(backend, "");
+    }
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
+    begin_run(backend);
+    const auto interval = command.target_hz > 0
+                              ? std::chrono::duration_cast<Clock::duration>(
+                                    std::chrono::duration<double>(1.0 / command.target_hz))
+                              : Clock::duration::zero();
+    auto next = Clock::now();
+    StepSnapshot snapshot;
+    while (!should_yield()) {
+        if (interval > Clock::duration::zero()) {
+            const auto now = Clock::now();
+            if (next - now >= kShortestSleep) {
+                sleep_until(next);
+                continue;
+            }
+            if (next > now) {
+                std::this_thread::yield();
+                continue;
+            }
+            next = std::max(next, now - command.max_backlog) + interval;
+        }
+        if (!step(backend, snapshot)) {
+            return;
+        }
+    }
+    end_run(backend, "");
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const RunUntilTrigger& command) {
+    begin_run(backend);
+    if (command.rule.type == TriggerType::RipEquals) {
+        RunRequest request;  // an address alone needs no stepping
+        request.break_addr = command.rule.target_rip;
+        run_to(backend, request, true);
+        return;
+    }
+    StepSnapshot snapshot;
+    while (!should_yield()) {
+        if (!step(backend, snapshot)) {
+            return;
+        }
+        if (command.rule.evaluate(snapshot)) {
+            end_run(backend, "", std::nullopt, true);
+            return;
+        }
+    }
+    end_run(backend, "");
+}
+
+void DebugWorker::execute(IDebugBackend& backend, const CollapseLoop& command) {
+    begin_run(backend);
+    RunRequest request;
+    request.break_addr = command.exit_addr;
+    if (const auto registers = backend.registers()) {
+        request.min_rsp = registers->get(RegisterId::RSP);
+    }
+    run_to(backend, request, false);
+}
+
+void DebugWorker::run_to(IDebugBackend& backend, const RunRequest& request, bool is_trigger) {
+    StepSnapshot snapshot;
+    std::string message;
+    const StopReason reason = backend.run_until_address(request, snapshot, message);
+    if (backend.is_running() && reason != StopReason::Error) {
+        timeline_.push(snapshot);
+        ++steps_;
+    }
+    end_run(backend, message, backend.last_stop(),
+            is_trigger && reason == StopReason::BreakpointHit);
+}
+
+}  // namespace tashdeb

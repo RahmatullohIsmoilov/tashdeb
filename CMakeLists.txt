@@ -103,16 +103,18 @@ else()
   set(TASHDEB_BACKEND_SOURCE src/backend/linux_backend.cpp)
 endif()
 
+# Everything except the user interface, shared by the program, tests and benchmark.
+# Only the backend for this OS is ever compiled.
+add_library(tashdeb_engine STATIC ${TASHDEB_BACKEND_SOURCE} src/backend/debug_worker.cpp)
+tashdeb_warnings(tashdeb_engine)
+target_include_directories(tashdeb_engine PUBLIC src)
+target_link_libraries(tashdeb_engine PUBLIC Zydis Threads::Threads)
+
 add_executable(tashdeb src/main.cpp)
-# The backends arrive in Phase 2. Only the one for this OS is ever compiled.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${TASHDEB_BACKEND_SOURCE}")
-  target_sources(tashdeb PRIVATE ${TASHDEB_BACKEND_SOURCE})
-endif()
 tashdeb_warnings(tashdeb)
-target_include_directories(tashdeb PRIVATE src)
 target_compile_definitions(tashdeb PRIVATE TASHDEB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(tashdeb PRIVATE
-  tashdeb_imgui SDL2::SDL2-static Zydis OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
+  tashdeb_engine tashdeb_imgui SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(tashdeb PRIVATE dbghelp)
 endif()
@@ -138,6 +140,19 @@ else()
     -nostdlib -static -no-pie -Wl,-e,_start -Wl,--build-id=none -Wl,-z,noseparate-code)
 endif()
 
+# target_edge: an ordinary C program full of cases that are hard to debug
+add_executable(target_edge tests/target_edge.c)
+target_link_libraries(target_edge PRIVATE Threads::Threads)
+if(MSVC)
+  # Incremental linking would put a jump in front of every function address.
+  target_link_options(target_edge PRIVATE /INCREMENTAL:NO)
+endif()
+
+add_executable(bench_step tests/bench_step.cpp)
+tashdeb_warnings(bench_step)
+target_link_libraries(bench_step PRIVATE tashdeb_engine)
+add_dependencies(bench_step target_micro)
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -153,6 +168,15 @@ if(BUILD_TESTING)
   target_link_libraries(test_target_micro PRIVATE Zydis)
   add_test(NAME target_micro_layout COMMAND test_target_micro $<TARGET_FILE:target_micro>)
   add_test(NAME target_micro_runs COMMAND target_micro)
+
+  add_executable(test_backend tests/test_backend.cpp)
+  tashdeb_warnings(test_backend)
+  target_link_libraries(test_backend PRIVATE tashdeb_engine)
+  add_test(NAME backend
+    COMMAND test_backend $<TARGET_FILE:target_micro> $<TARGET_FILE:target_edge>)
+  # Only proves that the benchmark runs. Real numbers need the default 5 seconds.
+  add_test(NAME bench_step_runs COMMAND bench_step $<TARGET_FILE:target_micro> 0.2)
+  set_tests_properties(backend bench_step_runs PROPERTIES TIMEOUT 300 RUN_SERIAL ON)
 
   add_test(NAME tashdeb_links COMMAND tashdeb)
   if(WIN32)
