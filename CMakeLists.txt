@@ -105,7 +105,12 @@ endif()
 
 # Everything except the user interface, shared by the program, tests and benchmark.
 # Only the backend for this OS is ever compiled.
-add_library(tashdeb_engine STATIC ${TASHDEB_BACKEND_SOURCE} src/backend/debug_worker.cpp)
+add_library(tashdeb_engine STATIC
+  src/core/decoder.cpp
+  src/core/flow_graph.cpp
+  ${TASHDEB_BACKEND_SOURCE}
+  src/backend/step_recorder.cpp
+  src/backend/debug_worker.cpp)
 tashdeb_warnings(tashdeb_engine)
 target_include_directories(tashdeb_engine PUBLIC src)
 target_link_libraries(tashdeb_engine PUBLIC Zydis Threads::Threads)
@@ -162,6 +167,11 @@ if(BUILD_TESTING)
   tashdeb_warnings(test_cpu_state)
   target_include_directories(test_cpu_state PRIVATE src)
   add_test(NAME cpu_state COMMAND test_cpu_state)
+
+  add_executable(test_decoder tests/test_decoder.cpp)
+  tashdeb_warnings(test_decoder)
+  target_link_libraries(test_decoder PRIVATE tashdeb_engine)
+  add_test(NAME decoder COMMAND test_decoder)
 
   add_executable(test_target_micro tests/test_target_micro.cpp)
   tashdeb_warnings(test_target_micro)

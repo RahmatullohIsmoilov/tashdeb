@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/debug_backend.hpp"
+#include "backend/step_recorder.hpp"
 #include "core/cpu_state.hpp"
 #include "core/trace_timeline.hpp"
 
@@ -35,7 +36,7 @@ struct WorkerStatus {
     bool trigger_fired = false;    // the last RunUntilTrigger ended on its rule
     std::optional<StopInfo> last_stop{};  // set if the last command ended on anything but a step
     double steps_per_second = 0;   // measured, never the requested rate
-    std::uint64_t steps = 0;       // since launch
+    std::uint64_t steps = 0;       // since launch; every REP iteration stepped counts
     RegisterSet registers{};       // refreshed at each stop and a few times a second in a run
     std::pair<std::uint64_t, std::uint64_t> user_code_range{};
     std::uint32_t main_thread_id = 0;
@@ -66,6 +67,8 @@ public:
     void run_burst(double target_hz);
     void run_until_trigger(const BitTriggerRule& rule);
     // Runs at native speed to the instruction behind the loop. Deeper calls do not count.
+    // Give it the fallthrough_addr of a backward branch, or of a REP instruction, which
+    // is then recorded as one entry with its real rep_count.
     void collapse_loop(std::uint64_t loop_exit_addr);
 
     [[nodiscard]] WorkerStatus status() const;
@@ -84,6 +87,7 @@ private:
     struct RunSteps {
         double target_hz = 0;
         std::chrono::microseconds max_backlog{};
+        bool merge_rep = false;  // one timeline entry per REP instruction, not per iteration
     };
     struct RunUntilTrigger {
         BitTriggerRule rule;
@@ -107,6 +111,7 @@ private:
     void execute(IDebugBackend& backend, const CollapseLoop& command);
 
     [[nodiscard]] bool step(IDebugBackend& backend, StepSnapshot& snapshot);
+    void record_merged(const StepSnapshot& snapshot, StepSnapshot& entry);
     void run_to(IDebugBackend& backend, const RunRequest& request, bool is_trigger);
     void begin_run(IDebugBackend& backend);
     void end_run(IDebugBackend& backend, const std::string& message,
@@ -126,6 +131,7 @@ private:
     std::atomic<bool> has_queued_{false};
 
     // Used by the worker thread only.
+    StepRecorder recorder_;
     bool has_target_ = false;
     std::uint64_t steps_ = 0;
     std::uint64_t window_steps_ = 0;

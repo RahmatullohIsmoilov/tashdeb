@@ -25,7 +25,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Measure the stepping speed
 
-`bench_step` single-steps a small program for 5 seconds without capturing anything, then for 5 seconds with full snapshots. Close other programs first.
+`bench_step` single-steps a small program for 5 seconds each: without capturing anything, with the registers, and with registers and memory, which is what Tashdeb records. Close other programs first.
 
 ```bash
 # Linux

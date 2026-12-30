@@ -65,12 +65,12 @@ void DebugWorker::step_once() { submit(StepOnce{}, false); }
 
 void DebugWorker::run_timed(double target_hz) {
     // After a delay the next step is on time again; missed steps are not made up.
-    submit(RunSteps{std::max(target_hz, kSlowestHz), 0us}, false);
+    submit(RunSteps{std::max(target_hz, kSlowestHz), 0us, false}, false);
 }
 
 void DebugWorker::run_burst(double target_hz) {
     // Some sleeps overshoot by 15 ms on Windows. The backlog lets the run catch up.
-    submit(RunSteps{std::max(target_hz, 0.0), 50ms}, false);
+    submit(RunSteps{std::max(target_hz, 0.0), 50ms, true}, false);
 }
 
 void DebugWorker::run_until_trigger(const BitTriggerRule& rule) {
@@ -192,13 +192,24 @@ void DebugWorker::count_step(const StepSnapshot& snapshot) {
 
 bool DebugWorker::step(IDebugBackend& backend, StepSnapshot& snapshot) {
     std::string error;
-    if (!backend.step_instruction(snapshot, error)) {
+    if (!recorder_.step(backend, snapshot, error)) {
         end_run(backend, error, backend.last_stop());
         return false;
     }
-    timeline_.push(snapshot);
     count_step(snapshot);
     return true;
+}
+
+// Without merging, a 4 KB REP MOVSB would fill 4,096 timeline entries. entry is the
+// newest one of the current command.
+void DebugWorker::record_merged(const StepSnapshot& snapshot, StepSnapshot& entry) {
+    if (continues_rep(entry, snapshot)) {
+        merge_rep(entry, snapshot);
+        timeline_.replace_latest(entry);
+    } else {
+        entry = snapshot;
+        timeline_.push(entry);
+    }
 }
 
 void DebugWorker::execute(IDebugBackend& backend, const Launch& command) {
@@ -225,6 +236,7 @@ void DebugWorker::execute(IDebugBackend& backend, const StepOnce&) {
     begin_run(backend);
     StepSnapshot snapshot;
     if (step(backend, snapshot)) {
+        timeline_.push(snapshot);
         end_run(backend, "");
     }
 }
@@ -237,6 +249,7 @@ void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
                               : Clock::duration::zero();
     auto next = Clock::now();
     StepSnapshot snapshot;
+    StepSnapshot entry;
     while (!should_yield()) {
         if (interval > Clock::duration::zero()) {
             const auto now = Clock::now();
@@ -253,6 +266,11 @@ void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
         if (!step(backend, snapshot)) {
             return;
         }
+        if (command.merge_rep) {
+            record_merged(snapshot, entry);
+        } else {
+            timeline_.push(snapshot);
+        }
     }
     end_run(backend, "");
 }
@@ -266,10 +284,12 @@ void DebugWorker::execute(IDebugBackend& backend, const RunUntilTrigger& command
         return;
     }
     StepSnapshot snapshot;
+    StepSnapshot entry;
     while (!should_yield()) {
         if (!step(backend, snapshot)) {
             return;
         }
+        record_merged(snapshot, entry);
         if (command.rule.evaluate(snapshot)) {
             end_run(backend, "", std::nullopt, true);
             return;
@@ -291,7 +311,7 @@ void DebugWorker::execute(IDebugBackend& backend, const CollapseLoop& command) {
 void DebugWorker::run_to(IDebugBackend& backend, const RunRequest& request, bool is_trigger) {
     StepSnapshot snapshot;
     std::string message;
-    const StopReason reason = backend.run_until_address(request, snapshot, message);
+    const StopReason reason = recorder_.run_until_address(backend, request, snapshot, message);
     if (backend.is_running() && reason != StopReason::Error) {
         timeline_.push(snapshot);
         ++steps_;

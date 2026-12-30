@@ -2,6 +2,8 @@
 // target_edge. Usage: test_backend <target_micro> <target_edge>
 #include "backend/debug_backend.hpp"
 #include "backend/debug_worker.hpp"
+#include "backend/step_recorder.hpp"
+#include "core/decoder.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +14,7 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -579,6 +582,106 @@ void test_pause_blocked_target() {
 }
 
 // ---------------------------------------------------------------------------
+// StepRecorder and the decoder, against the real CPU
+// ---------------------------------------------------------------------------
+
+void test_captured_addresses() {
+    constexpr std::uint64_t kGlobalValue = 0x1122334455667788;
+    constexpr std::uint64_t kLocalValue = 0x8877665544332211;
+    const StepRecorder recorder;
+    const InstructionDecoder decoder;
+    for (const bool is_tls : {false, true}) {
+        EdgeSession s;
+        REQUIRE(s.start(is_tls ? "tls" : "riprel"));
+        REQUIRE(s.run_to(is_tls ? s.at.tls : s.at.riprel) == StopReason::BreakpointHit);
+        const auto return_address = peek<std::uint64_t>(*s.backend, s.rsp());
+        const std::uint64_t before = is_tls ? kLocalValue : kGlobalValue;
+        std::uint64_t read_addr = 0;
+        std::uint64_t write_addr = 0;
+        bool special = false;  // an FS, GS or RIP-relative operand was used
+        for (int i = 0; i < 50 && s.rip() != return_address; ++i) {
+            REQUIRE(recorder.step(*s.backend, s.snapshot, s.err));
+            const auto instruction = decoder.decode(s.snapshot);
+            REQUIRE(instruction.has_value());
+            const std::string_view text = instruction->text.data();
+            for (const MemoryOperand& memory : instruction->memory_operands()) {
+                special = special || memory.base_reg == RegisterId::RIP ||
+                          text.find("s:[") != text.npos;
+            }
+            if (s.snapshot.mem_read_addr != 0 && s.snapshot.mem_read_val == before) {
+                read_addr = s.snapshot.mem_read_addr;
+            }
+            if (s.snapshot.mem_write_addr != 0 && s.snapshot.mem_write_val == (before ^ 0xFF)) {
+                write_addr = s.snapshot.mem_write_addr;
+            }
+        }
+        CHECK(special);
+        CHECK(read_addr != 0 && read_addr == write_addr);
+        CHECK(is_tls || read_addr == s.at.global);
+        CHECK(peek<std::uint64_t>(*s.backend, write_addr) == (before ^ 0xFF));
+    }
+}
+
+// Steps through real program and library code. What the decoder says before a step
+// must match what the CPU did.
+void test_decoder_matches_cpu() {
+    const StepRecorder recorder;
+    const InstructionDecoder decoder;
+    EdgeSession s;
+    REQUIRE(s.start("recurse"));
+    int steps = 0, branches = 0, loads = 0, stores = 0, mismatches = 0;
+    while (steps < 15'000 && recorder.step(*s.backend, s.snapshot, s.err)) {
+        ++steps;
+        const StepSnapshot& step = s.snapshot;
+        const auto instruction = decoder.decode(step);
+        if (step.instruction_len == 0) {
+            continue;
+        }
+        REQUIRE(instruction.has_value());
+        bool ok = true;
+        for (std::size_t i = 0; i < kTrackedRegisterCount; ++i) {
+            const auto reg = static_cast<RegisterId>(i);
+            ok = ok && (reg == RegisterId::RIP || instruction->is_syscall ||
+                        step.flipped_bits(reg) == 0 || instruction->write_regs.contains(reg));
+        }
+        if (instruction->is_branch || instruction->is_call || instruction->is_return) {
+            ++branches;
+            ok = ok && step.curr_regs.rip == (instruction->branch_taken
+                                                  ? instruction->branch_target
+                                                  : instruction->fallthrough_addr);
+        } else if (!instruction->is_rep && !instruction->is_syscall) {
+            ok = ok && step.curr_regs.rip == instruction->fallthrough_addr;
+        }
+        const std::string_view text = instruction->text.data();
+        if (instruction->has_mem_read()) {
+            ++loads;
+            ok = ok && step.mem_read_addr != 0;
+            // The value that arrived in the register is the value captured in memory.
+            if (step.instruction_bytes[0] == 0x48 && step.instruction_bytes[1] == 0x8B) {
+                const auto reg = static_cast<RegisterId>((step.instruction_bytes[2] >> 3) & 7);
+                ok = ok && step.curr_regs.get(reg) == step.mem_read_val;
+            }
+        }
+        if (instruction->has_mem_write()) {
+            ++stores;
+            ok = ok && step.mem_write_addr != 0;
+            if (text.starts_with("push r") && step.instruction_len == 1) {
+                const auto reg = static_cast<RegisterId>(step.instruction_bytes[0] & 7);
+                ok = ok && step.prev_regs.get(reg) == step.mem_write_val;
+            }
+        }
+        if (!ok && ++mismatches <= 10) {
+            std::printf("  mismatch at 0x%llx: %s\n",
+                        static_cast<unsigned long long>(step.prev_regs.rip),
+                        instruction->text.data());
+        }
+    }
+    CHECK(mismatches == 0);
+    std::printf("  %d steps, %d branches, %d loads, %d stores\n", steps, branches, loads, stores);
+    CHECK(branches > 100 && loads > 100 && stores > 100);
+}
+
+// ---------------------------------------------------------------------------
 // DebugWorker
 // ---------------------------------------------------------------------------
 
@@ -652,6 +755,81 @@ void test_worker() {
     CHECK(worker.status().state == WorkerState::NoTarget);
 }
 
+// The worker commands a REP instruction can be passed with.
+enum class RepBy { Microscope, Burst, Collapse };
+
+void test_worker_rep() {
+    for (const RepBy by : {RepBy::Microscope, RepBy::Burst, RepBy::Collapse}) {
+        for (const bool compare : {false, true}) {
+            TraceTimeline timeline(100'000);  // the burst runs to the end of the program
+            DebugWorker worker(timeline);
+            worker.launch(g_edge, {"rep"});
+            REQUIRE(wait_idle(worker));
+            const auto range = worker.status().user_code_range;
+            // A second process tells where the functions are inside the program.
+            EdgeSession probe;
+            REQUIRE(probe.start("rep"));
+            const std::uint64_t function =
+                (compare ? probe.at.repe_cmpsb : probe.at.rep_movsb) -
+                probe.backend->user_code_range().first + range.first;
+            worker.run_until_trigger({TriggerType::RipEquals, RegisterId::NONE, 0, function});
+            REQUIRE(wait_idle(worker));
+            REQUIRE(worker.status().trigger_fired);
+
+            const auto on_rep = [&] {
+                const std::uint64_t offset = worker.status().registers.rip - range.first;
+                const auto expected = static_cast<std::uint8_t>(compare ? 0xA6 : 0xA4);
+                return offset + 1 < probe.code.size() && probe.code[offset] == 0xF3 &&
+                       probe.code[offset + 1] == expected;
+            };
+            for (int i = 0; i < 30 && !on_rep(); ++i) {
+                worker.step_once();
+                REQUIRE(wait_idle(worker));
+            }
+            REQUIRE(on_rep());
+            const RegisterSet start = worker.status().registers;
+            const std::uint64_t entries = timeline.total_pushed();
+            const std::uint64_t iterations = compare ? 100 : 4096;
+            CHECK(start.get(RegisterId::RCX) == 4096);
+
+            if (by == RepBy::Microscope) {
+                worker.step_once();
+                worker.step_once();
+                REQUIRE(wait_idle(worker));
+                CHECK(timeline.total_pushed() == entries + 2);
+                CHECK(timeline.latest()->rep_count == 1);
+                CHECK(timeline.latest()->mem_read_addr == start.get(RegisterId::RSI) + 1);
+                continue;
+            }
+            if (by == RepBy::Collapse) {
+                worker.collapse_loop(start.rip + 2);
+                REQUIRE(wait_idle(worker));
+                CHECK(worker.status().registers.rip == start.rip + 2);
+                CHECK(timeline.total_pushed() == entries + 1);
+            } else {
+                worker.run_burst(0);  // to the end of the program
+                REQUIRE(wait_idle(worker));
+                CHECK(worker.status().state == WorkerState::Exited);
+            }
+            std::vector<StepSnapshot> steps(timeline.size());
+            timeline.copy_latest(steps);
+            const StepSnapshot& entry = steps[static_cast<std::size_t>(entries)];
+            CHECK(entry.prev_regs == start);
+            CHECK(entry.curr_regs.rip == start.rip + 2);
+            CHECK(entry.rep_count == iterations);
+            CHECK(!entry.is_native_run);
+            CHECK(entry.mem_access_size == 1);
+            CHECK(entry.mem_read_addr == start.get(RegisterId::RSI));
+            if (!compare) {
+                CHECK(entry.mem_write_addr == start.get(RegisterId::RDI));
+                CHECK(entry.mem_write_val == entry.mem_read_val);
+            } else {
+                CHECK(entry.mem_write_addr == 0);
+            }
+        }
+    }
+}
+
 void test_worker_pacing_and_pause() {
     TraceTimeline timeline;
     DebugWorker worker(timeline);
@@ -720,7 +898,10 @@ constexpr TestCase kTests[] = {
     {"step_over_syscall", test_step_over_syscall},
     {"pause_native_run", test_pause_native_run},
     {"pause_blocked_target", test_pause_blocked_target},
+    {"captured_addresses", test_captured_addresses},
+    {"decoder_matches_cpu", test_decoder_matches_cpu},
     {"worker", test_worker},
+    {"worker_rep", test_worker_rep},
     {"worker_pacing_and_pause", test_worker_pacing_and_pause},
 };
 
