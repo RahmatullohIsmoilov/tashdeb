@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a crash, a wrong result or a build failure
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Please don't attach private programs, or logs that contain secrets.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Say what you expected and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `tashdeb` with ...
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux (X11)
+        - Linux (Wayland)
+        - Linux (no desktop, or not sure)
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version and desktop
+      placeholder: Windows 11 24H2, or Ubuntu 24.04 with GNOME
+    validations:
+      required: true
+  - type: dropdown
+    id: machine
+    attributes:
+      label: Where does it run?
+      options:
+        - Directly on the computer
+        - In a virtual machine
+        - In WSL or a container
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tashdeb version or commit
+      placeholder: v0.1.0, or the output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: textarea
+    id: target
+    attributes:
+      label: Program being debugged
+      description: Its name, how it was compiled, and whether the bug also happens with `target_micro`. Leave this empty for a build failure.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or crash log
+      description: Paste the text as it is. It is formatted as code automatically.
+      render: text
