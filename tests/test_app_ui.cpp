@@ -5,6 +5,7 @@
 #include "ui/app_ui.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <chrono>
 #include <cmath>
@@ -311,6 +312,14 @@ void test_no_allocation() {
                 const auto& instruction = app.ui.instruction();
                 std::printf("  in frame %d, showing: %s\n", i,
                             instruction ? instruction->text.data() : "no instruction");
+                for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+                    const ImDrawList& draw = *window->DrawList;
+                    std::printf("  %s: %d of %d vertices, %d of %d indices, path %d, "
+                                "scrollbars %d %d\n",
+                                window->Name, draw.VtxBuffer.Size, draw.VtxBuffer.Capacity,
+                                draw.IdxBuffer.Size, draw.IdxBuffer.Capacity, draw._Path.Capacity,
+                                window->ScrollbarX ? 1 : 0, window->ScrollbarY ? 1 : 0);
+                }
             }
         }
         t_expect_none = nullptr;
