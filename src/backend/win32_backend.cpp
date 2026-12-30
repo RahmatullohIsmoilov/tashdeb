@@ -16,6 +16,7 @@
 #include "backend/instruction_info.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -225,7 +226,7 @@ private:
     [[nodiscard]] bool write_context(DWORD thread_id, CONTEXT& context);
     void set_trap_flag(DWORD thread_id, bool enabled);
     [[nodiscard]] std::optional<RegisterSet> read_registers(DWORD thread_id);
-    [[nodiscard]] std::uint64_t rewind_to_breakpoint(DWORD thread_id);
+    [[nodiscard]] std::uint64_t rewind(DWORD thread_id, std::uint64_t breakpoint_addr);
     void begin_snapshot(StepSnapshot& out, DWORD thread_id);
     void hide_trap_flag(const InstructionInfo& info, StepSnapshot& out);
     [[nodiscard]] std::size_t read_some(std::uint64_t addr, std::span<std::uint8_t> buffer) const;
@@ -240,7 +241,6 @@ private:
     bool loader_break_seen_ = false;
     bool entered_handler_ = false;          // the last step entered the exception dispatcher
     TempBreakpoint* breakpoint_ = nullptr;  // the one that is active, if any
-    std::uint64_t last_breakpoint_addr_ = 0;
     std::optional<CONTEXT> main_context_;   // cached until the main thread resumes
     std::uint64_t image_base_ = 0;
     std::uint64_t entry_ = 0;
@@ -316,7 +316,7 @@ void Win32Backend::stop_all() {
                 pending_fault_ = event;  // its open event keeps the target frozen
                 return;
             case EventKind::Breakpoint:
-                (void)rewind_to_breakpoint(event.thread_id);
+                (void)rewind(event.thread_id, breakpoint_->address());
                 break;
             default:
                 break;
@@ -392,15 +392,15 @@ Event Win32Backend::classify_exception(DWORD thread_id, const EXCEPTION_DEBUG_IN
         return {EventKind::Step, thread_id};
     }
     if (code == EXCEPTION_BREAKPOINT) {
-        if (address == last_breakpoint_addr_) {
-            if (breakpoint_ != nullptr && breakpoint_->inserted()) {
-                return {EventKind::Breakpoint, thread_id};
-            }
-            if (read_code_byte(address) != TempBreakpoint::kInt3) {
-                // Ours, but removed while this hit was on its way to us.
-                (void)rewind_to_breakpoint(thread_id);
-                return handled;
-            }
+        if (breakpoint_ != nullptr && breakpoint_->inserted() &&
+            breakpoint_->address() == address) {
+            return {EventKind::Breakpoint, thread_id};
+        }
+        if (read_code_byte(address) != TempBreakpoint::kInt3 &&
+            read_code_byte(address - 1) != 0xCD) {  // CD 03 is a two-byte int3
+            // Ours, but removed while this hit was on its way to us.
+            (void)rewind(thread_id, address);
+            return handled;
         }
         if (!std::exchange(loader_break_seen_, true)) {
             return handled;  // ntdll greets every debugger with one int3
@@ -539,12 +539,12 @@ std::optional<RegisterSet> Win32Backend::read_registers(DWORD thread_id) {
 }
 
 // Moves RIP from behind the 0xCC back onto it. Returns the thread's RSP.
-std::uint64_t Win32Backend::rewind_to_breakpoint(DWORD thread_id) {
+std::uint64_t Win32Backend::rewind(DWORD thread_id, std::uint64_t breakpoint_addr) {
     auto context = read_context(thread_id);
     if (!context) {
         return 0;
     }
-    context->Rip = last_breakpoint_addr_;
+    context->Rip = breakpoint_addr;
     context->ContextFlags = CONTEXT_CONTROL;
     (void)write_context(thread_id, *context);
     return context->Rsp;
@@ -618,9 +618,19 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
     entered_handler_ = false;
     bool others_running = false;
 
-    // Handing an exception to the program moves the thread into the dispatcher in
-    // ntdll, and the trap flag may not survive that. A breakpoint there does.
+    // Twice the trap flag alone is not enough, and a breakpoint marks the end of the
+    // step. After SYSCALL the CPU traps only behind the next instruction. And handing
+    // an exception to the program moves the thread into the dispatcher in ntdll,
+    // where the trap flag may be lost.
+    const auto start = read_context(thread_id);
+    const std::uint64_t rip = start ? start->Rip : 0;
+    std::array<std::uint8_t, 2> opcode{};
+    const bool is_syscall = read_memory(rip, opcode) && opcode[0] == 0x0F && opcode[1] == 0x05;
+    TempBreakpoint after_syscall(*this, rip + 2);
     TempBreakpoint dispatcher(*this, exception_dispatcher_);
+    const auto arm = [&](TempBreakpoint& breakpoint) {
+        breakpoint_ = breakpoint.insert() ? &breakpoint : nullptr;
+    };
     struct ActiveBreakpoint {
         TempBreakpoint*& slot;
         ~ActiveBreakpoint() { slot = nullptr; }
@@ -628,10 +638,8 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
     const auto go = [&] {
         if (open_event_ && open_event_->thread_id == thread_id &&
             open_event_->continue_status == DBG_EXCEPTION_NOT_HANDLED) {
-            last_breakpoint_addr_ = exception_dispatcher_;
-            if (dispatcher.insert()) {
-                breakpoint_ = &dispatcher;
-            }
+            (void)after_syscall.remove();
+            arm(dispatcher);
         }
         resume(others_running ? 0 : thread_id);
     };
@@ -639,9 +647,16 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
     if (find(thread_id) == nullptr) {
         others_running = true;  // it ended with ExitThread; only the others are left
     }
+    if (is_syscall) {
+        arm(after_syscall);
+    }
     set_trap_flag(thread_id, true);
     go();
     for (;;) {
+        if (const auto fault = std::exchange(pending_fault_, std::nullopt)) {
+            (void)report_fault(*fault, err);
+            return false;
+        }
         const Event event = wait_event(kWaitSliceMs);
         switch (event.kind) {
             case EventKind::None:
@@ -665,14 +680,17 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
                 go();
                 break;
             case EventKind::Breakpoint:
-                (void)rewind_to_breakpoint(event.thread_id);
-                (void)dispatcher.remove();
+                (void)rewind(event.thread_id, breakpoint_->address());
                 if (event.thread_id == thread_id) {
                     set_trap_flag(thread_id, false);
-                    entered_handler_ = true;
+                    entered_handler_ = breakpoint_ == &dispatcher;
                     return true;
                 }
-                go();
+                step_over_breakpoint(event.thread_id, *breakpoint_);
+                if (!is_running()) {
+                    (void)report_exit(err);
+                    return false;
+                }
                 break;
             case EventKind::Fault:
                 (void)report_fault(event, err);
@@ -789,7 +807,7 @@ StopReason Win32Backend::run_loop(const RunRequest& req, TempBreakpoint& breakpo
                 continue_event();
                 break;
             case EventKind::Breakpoint: {
-                const std::uint64_t rsp = rewind_to_breakpoint(event.thread_id);
+                const std::uint64_t rsp = rewind(event.thread_id, breakpoint_->address());
                 if (event.thread_id == req.thread_id && rsp >= req.min_rsp) {
                     last_stop_ = {StopReason::BreakpointHit, req.thread_id, 0, req.break_addr};
                     return StopReason::BreakpointHit;
@@ -810,7 +828,6 @@ StopReason Win32Backend::run_native(const RunRequest& req, std::string& err) {
         return report_fault(*fault, err);
     }
     TempBreakpoint breakpoint(*this, req.break_addr);
-    last_breakpoint_addr_ = req.break_addr;
     if (!breakpoint.insert()) {
         return report(StopReason::Error, err, "cannot place a breakpoint at this address");
     }
