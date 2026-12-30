@@ -275,6 +275,7 @@ void read_control_flow(const ZydisDecodedInstruction& instruction, Operands oper
 InstructionDecoder::InstructionDecoder() noexcept {
     (void)ZydisDecoderInit(&decoder_, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     (void)ZydisFormatterInit(&formatter_, ZYDIS_FORMATTER_STYLE_INTEL);
+    (void)ZydisFormatterSetProperty(&formatter_, ZYDIS_FORMATTER_PROP_HEX_UPPERCASE, ZYAN_FALSE);
     // 0x8 instead of 0x08, and addresses without leading zeros.
     for (const ZydisFormatterProperty padding :
          {ZYDIS_FORMATTER_PROP_DISP_PADDING, ZYDIS_FORMATTER_PROP_IMM_PADDING,

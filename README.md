@@ -12,7 +12,8 @@ On Linux, install the X11, Wayland and OpenGL headers first (Ubuntu/Debian):
 
 ```bash
 sudo apt install build-essential cmake git libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
-  libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev wayland-protocols libxkbcommon-dev
+  libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev wayland-protocols libxkbcommon-dev \
+  libdecor-0-dev
 ```
 
 Then, on either system:
@@ -22,6 +23,31 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## Use
+
+```bash
+# Linux
+./build/tashdeb --target ./build/target_micro
+
+# Windows
+.\build\Release\tashdeb.exe --target .\build\Release\target_micro.exe
+```
+
+Everything after the path is passed to the program. You can also start Tashdeb alone, type a path and press Launch.
+
+| Key | Action |
+|---|---|
+| F10 | Run one instruction, or go one recorded step forward after a rewind |
+| F9 | Go one recorded step back |
+| Space | Play or pause |
+
+- **Microscope** plays 0.5 to 10 instructions per second. **Burst Heat** requests 100 to 5,000 and shows the speed that was really achieved.
+- **Collapse Loop** runs to the end of a loop at full speed. It lights up on the jump back to the start of a loop and on `REP` instructions.
+- **Bit-Trigger** runs until a bit flips or has a value, a flag changes, or `RIP` reaches an address.
+- Amber marks the bits that the last instruction changed.
+
+Tashdeb needs OpenGL 3.3. If a virtual machine does not offer it, start Tashdeb with `LIBGL_ALWAYS_SOFTWARE=1` in front of the command. If the text has the wrong size, add `--scale 1.5` before `--target`.
 
 ## Measure the stepping speed
 

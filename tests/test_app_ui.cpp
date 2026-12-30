@@ -1,0 +1,376 @@
+// Drives the whole user interface without a window: real keys, a real worker and real
+// targets. Usage: test_app_ui <target_micro> <target_edge>
+#include "backend/debug_worker.hpp"
+#include "core/trace_timeline.hpp"
+#include "ui/app_ui.hpp"
+
+#include <imgui.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <new>
+#include <string>
+#include <thread>
+
+using namespace tashdeb;
+using namespace std::chrono_literals;
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+std::string g_micro;
+std::string g_edge;
+thread_local std::uint64_t t_allocations = 0;  // the worker thread has its own count
+
+void* counted_malloc(std::size_t size) {
+    ++t_allocations;
+    return std::malloc(size != 0 ? size : 1);
+}
+
+bool check(bool ok, const char* expression, int line) {
+    ++g_checks;
+    if (!ok) {
+        ++g_failures;
+        std::printf("FAIL test_app_ui.cpp:%d: %s\n", line, expression);
+        std::fflush(stdout);
+    }
+    return ok;
+}
+
+#define CHECK(expression) check((expression), #expression, __LINE__)
+#define REQUIRE(expression)                          \
+    if (!check((expression), #expression, __LINE__)) \
+    return
+
+// Dear ImGui with a renderer that accepts everything and draws nothing.
+struct Interface {
+    TraceTimeline timeline;
+    DebugWorker worker{timeline};
+    AppUi ui{worker, timeline};
+
+    explicit Interface(float scale = 1.0F, ImVec2 size = {1400, 860}) {
+        ImGui::SetAllocatorFunctions([](std::size_t bytes, void*) { return counted_malloc(bytes); },
+                                     [](void* memory, void*) { std::free(memory); });
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.IniFilename = nullptr;
+        io.DisplaySize = size;
+        io.Fonts->AddFontDefaultVector();
+        apply_theme(scale);
+        frame();
+    }
+    ~Interface() { ImGui::DestroyContext(); }
+    Interface(const Interface&) = delete;
+    Interface& operator=(const Interface&) = delete;
+
+    void frame() {
+        ImGui::GetIO().DeltaTime = 1.0F / 60.0F;
+        ImGui::NewFrame();
+        ui.draw();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            } else if (texture->Status != ImTextureStatus_Destroyed) {
+                texture->SetTexID(1);
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+    }
+    bool frames_until(const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + 20s;
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(1ms);
+            frame();
+        }
+        frame();
+        return true;
+    }
+    bool settle() {
+        frame();
+        return frames_until([this] { return !worker.busy(); });
+    }
+    void press(ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        frame();
+        ImGui::GetIO().AddKeyEvent(key, false);
+        frame();
+    }
+    void click(ImVec2 position) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(position.x, position.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+    }
+    bool launch(const std::string& path, std::vector<std::string> args = {}) {
+        ui.launch(path, std::move(args));
+        return settle() && worker.status().state == WorkerState::Stopped;
+    }
+    [[nodiscard]] std::uint64_t reg(RegisterId id) const { return ui.registers().get(id); }
+};
+
+void test_step_and_rewind() {
+    Interface app;
+    CHECK(!app.ui.instruction());
+    app.press(ImGuiKey_F10);  // nothing is loaded: no key may do anything
+    app.press(ImGuiKey_F9);
+    app.press(ImGuiKey_Space);
+    CHECK(app.worker.status().state == WorkerState::NoTarget);
+
+    REQUIRE(app.launch(g_micro));
+    REQUIRE(app.ui.instruction().has_value());
+    CHECK(std::string(app.ui.instruction()->text.data()) == "mov ecx, 0x40");
+    const std::uint64_t start = app.reg(RegisterId::RIP);
+
+    for (int i = 0; i < 5; ++i) {
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+    }
+    CHECK(app.timeline.size() == 5);
+    CHECK(app.reg(RegisterId::RCX) == 64);
+    CHECK(app.reg(RegisterId::RIP) == start + 0x12);
+
+    for (int i = 0; i < 9; ++i) {  // more than there is
+        app.press(ImGuiKey_F9);
+    }
+    CHECK(app.ui.is_rewound());
+    CHECK(app.reg(RegisterId::RIP) == start);
+    CHECK(!app.ui.can_collapse());
+    CHECK(app.worker.status().steps == 5);  // the program did not move
+
+    for (int i = 0; i < 5; ++i) {
+        CHECK(app.ui.is_rewound());
+        app.press(ImGuiKey_F10);
+    }
+    CHECK(!app.ui.is_rewound());
+    CHECK(app.worker.status().steps == 5);
+    CHECK(app.reg(RegisterId::RIP) == start + 0x12);
+    app.press(ImGuiKey_F10);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().steps == 6);
+}
+
+void test_play_and_modes() {
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.frames_until([&] { return app.worker.status().steps >= 2; }));
+    CHECK(app.worker.busy());
+    app.ui.set_mode(SpeedMode::Burst);  // speeds up without a stop
+    REQUIRE(app.frames_until([&] { return app.worker.status().steps >= 200; }));
+    CHECK(app.worker.status().steps_per_second > 50);
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::Stopped);
+    CHECK(app.reg(RegisterId::RIP) == app.worker.status().registers.rip);
+
+    app.press(ImGuiKey_F9);
+    CHECK(app.ui.is_rewound());
+    app.press(ImGuiKey_Space);  // playing starts where the program is
+    CHECK(!app.ui.is_rewound());
+    app.ui.stop();
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::Exited);
+    app.press(ImGuiKey_F9);  // the recording outlives the program
+    CHECK(app.ui.is_rewound());
+    CHECK(app.ui.instruction().has_value());
+}
+
+void test_collapse() {
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    const std::uint64_t start = app.reg(RegisterId::RIP);
+    for (int i = 0; i < 40 && !app.ui.can_collapse(); ++i) {
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+    }
+    REQUIRE(app.ui.can_collapse());
+    CHECK(app.ui.instruction()->is_backward_loop_branch);
+    CHECK(app.reg(RegisterId::RCX) == 63);
+    app.ui.collapse_loop();
+    REQUIRE(app.settle());
+    CHECK(app.reg(RegisterId::RIP) == start + 0x33);
+    CHECK(app.reg(RegisterId::RCX) == 0);
+    CHECK(!app.ui.can_collapse());
+
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
+    CHECK(app.worker.status().last_stop->reason == StopReason::TargetExited);
+}
+
+void test_trigger() {
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    app.ui.set_mode(SpeedMode::Burst);
+    app.ui.run_until_match({TriggerType::BitFlips, RegisterId::R8, 40});
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().trigger_fired);
+    CHECK(app.reg(RegisterId::R8) == std::uint64_t{1} << 40);
+    CHECK(app.ui.mode() == SpeedMode::Microscope);  // ready to look at the match
+}
+
+void test_view_follows_target() {
+    TraceTimeline timeline;
+    DebugWorker worker(timeline);
+    TargetView view;
+    CHECK(!worker.copy_view(view));
+    worker.launch(g_micro);
+    while (worker.busy()) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(worker.copy_view(view));
+    CHECK(!worker.copy_view(view));  // nothing new
+    CHECK(!view.has_last_step);
+    CHECK(view.code_base == view.next.prev_regs.rip);  // nothing in front of the entry point
+    CHECK(view.code_size >= 0x33);
+    CHECK(view.code[0] == 0xB9);
+    CHECK(view.next.instruction_len == 5);
+
+    // Up to the PUSH, and over it: the pushed value shows up in the window on the stack.
+    worker.run_until_trigger(
+        {TriggerType::RipEquals, RegisterId::NONE, 0, view.next.prev_regs.rip + 0x1F});
+    worker.step_once();
+    while (worker.busy()) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(worker.copy_view(view));
+    const std::uint64_t rsp = view.next.prev_regs.get(RegisterId::RSP);
+    const std::uint64_t pushed = view.next.prev_regs.get(RegisterId::RDX);
+    CHECK(view.stack.pinned == rsp);
+    CHECK(view.operand.pinned == rsp);  // of the XOR [rsp], RCX that comes next
+    for (const MemoryWindow* window : {&view.stack, &view.operand}) {
+        const std::size_t index = window->index_of(rsp);
+        REQUIRE(index + 8 <= MemoryWindow::kSize);
+        for (std::size_t i = 0; i < 8; ++i) {
+            CHECK(window->is_readable(index + i));
+            CHECK(window->bytes[index + i] == static_cast<std::uint8_t>(pushed >> (i * 8)));
+        }
+    }
+}
+
+void test_window_pinning() {
+    MemoryWindow window;
+    window.pin(0x1000, 8);
+    CHECK(window.base == 0xFF0);
+    window.pin(0xFF8, 8);  // a push must not move the bytes on the screen
+    CHECK(window.base == 0xFF0);
+    window.pin(0x102C, 8);  // would stick out
+    CHECK(window.base == 0x1010);
+    window.pin(8, 8);
+    CHECK(window.base == 0);
+    CHECK(window.index_of(~std::uint64_t{0}) == MemoryWindow::kSize);
+}
+
+void test_measured_rate() {
+    TraceTimeline timeline;
+    DebugWorker worker(timeline);
+    worker.launch(g_edge, {"spin"});
+    worker.run_timed(10);
+    std::this_thread::sleep_for(1200ms);
+    const double rate = worker.status().steps_per_second;
+    // Steps are never early, so only a late step can make the next gap look short.
+    CHECK(rate > 0 && rate < 14);
+}
+
+// Nothing may be allocated while frames are drawn: stopped, stepping or in a burst.
+void test_no_allocation() {
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    const auto allocations_in = [&](int frames) {
+        const std::uint64_t before = t_allocations;
+        for (int i = 0; i < frames; ++i) {
+            std::this_thread::sleep_for(1ms);
+            app.frame();
+        }
+        return t_allocations - before;
+    };
+    app.ui.set_mode(SpeedMode::Burst);
+    app.ui.toggle_play();
+    (void)allocations_in(300);  // buffers grow to their final size
+    CHECK(allocations_in(300) == 0);
+    app.ui.toggle_play();
+    REQUIRE(app.settle());
+    (void)allocations_in(20);
+    CHECK(allocations_in(100) == 0);
+    app.press(ImGuiKey_F9);
+    (void)allocations_in(20);
+    CHECK(allocations_in(100) == 0);
+}
+
+// Every size, scale and mouse position must draw without an assertion or a crash.
+void test_scales_and_sizes() {
+    for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
+        for (const ImVec2 size : {ImVec2{640, 480}, ImVec2{1100, 700}, ImVec2{2800, 1720}}) {
+            Interface app(scale, size);
+            REQUIRE(app.launch(g_micro));
+            ImGui::NewFrame();
+            CHECK(std::abs(ImGui::GetFontSize() - 15.0F * scale) <= 1.0F);
+            ImGui::EndFrame();
+            for (float y = 10; y < size.y; y += size.y / 9) {
+                for (float x = 10; x < size.x; x += size.x / 9) {
+                    app.click({x, y});
+                }
+            }
+            app.worker.pause();  // a click may have started a run
+            REQUIRE(app.settle());
+        }
+    }
+}
+
+struct TestCase {
+    const char* name;
+    void (*run)();
+};
+
+constexpr TestCase kTests[] = {
+    {"step_and_rewind", test_step_and_rewind},
+    {"play_and_modes", test_play_and_modes},
+    {"collapse", test_collapse},
+    {"trigger", test_trigger},
+    {"view_follows_target", test_view_follows_target},
+    {"window_pinning", test_window_pinning},
+    {"measured_rate", test_measured_rate},
+    {"no_allocation", test_no_allocation},
+    {"scales_and_sizes", test_scales_and_sizes},
+};
+
+}  // namespace
+
+void* operator new(std::size_t size) {
+    if (void* memory = counted_malloc(size)) {
+        return memory;
+    }
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: test_app_ui <target_micro> <target_edge>\n");
+        return 2;
+    }
+    g_micro = argv[1];
+    g_edge = argv[2];
+    for (const TestCase& test : kTests) {
+        std::printf("%s\n", test.name);
+        std::fflush(stdout);
+        test.run();
+    }
+    std::printf("%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

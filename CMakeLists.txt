@@ -59,13 +59,19 @@ FetchContent_MakeAvailable(SDL2 zydis imgui)
 if(UNIX)
   get_directory_property(TASHDEB_HAVE_X11 DIRECTORY "${sdl2_SOURCE_DIR}" DEFINITION HAVE_X11)
   get_directory_property(TASHDEB_HAVE_WAYLAND DIRECTORY "${sdl2_SOURCE_DIR}" DEFINITION HAVE_WAYLAND)
+  # GNOME draws no title bar for Wayland windows. libdecor does that instead. Without
+  # it, Tashdeb runs through XWayland, which is blurry at 125% or 150%.
+  get_directory_property(TASHDEB_HAVE_LIBDECOR DIRECTORY "${sdl2_SOURCE_DIR}" DEFINITION HAVE_LIBDECOR_H)
+  if(NOT TASHDEB_HAVE_LIBDECOR)
+    message(STATUS "Tashdeb: libdecor-0-dev not found, so X11 is preferred over Wayland")
+  endif()
   if(NOT TASHDEB_HAVE_X11 OR NOT TASHDEB_HAVE_WAYLAND)
     message(FATAL_ERROR
       "SDL2 needs the X11 and Wayland development headers "
       "(X11: '${TASHDEB_HAVE_X11}', Wayland: '${TASHDEB_HAVE_WAYLAND}').\n"
       "On Ubuntu/Debian: sudo apt install libx11-dev libxext-dev libxrandr-dev "
       "libxcursor-dev libxi-dev libwayland-dev wayland-protocols libxkbcommon-dev "
-      "libegl1-mesa-dev libgl1-mesa-dev\n"
+      "libegl1-mesa-dev libgl1-mesa-dev libdecor-0-dev\n"
       "Then delete the build directory and configure again.")
   endif()
 endif()
@@ -110,16 +116,25 @@ add_library(tashdeb_engine STATIC
   src/core/flow_graph.cpp
   ${TASHDEB_BACKEND_SOURCE}
   src/backend/step_recorder.cpp
+  src/backend/target_view.cpp
   src/backend/debug_worker.cpp)
 tashdeb_warnings(tashdeb_engine)
 target_include_directories(tashdeb_engine PUBLIC src)
 target_link_libraries(tashdeb_engine PUBLIC Zydis Threads::Threads)
 
+add_library(tashdeb_ui STATIC src/ui/app_ui.cpp)
+tashdeb_warnings(tashdeb_ui)
+target_link_libraries(tashdeb_ui PUBLIC tashdeb_engine)
+target_include_directories(tashdeb_ui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")
+
 add_executable(tashdeb src/main.cpp)
 tashdeb_warnings(tashdeb)
+if(TASHDEB_HAVE_LIBDECOR)
+  target_compile_definitions(tashdeb PRIVATE TASHDEB_PREFER_WAYLAND)
+endif()
 target_compile_definitions(tashdeb PRIVATE TASHDEB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(tashdeb PRIVATE
-  tashdeb_engine tashdeb_imgui SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
+  tashdeb_ui tashdeb_imgui SDL2::SDL2main SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(tashdeb PRIVATE dbghelp)
 endif()
@@ -188,7 +203,16 @@ if(BUILD_TESTING)
   add_test(NAME bench_step_runs COMMAND bench_step $<TARGET_FILE:target_micro> 0.2)
   set_tests_properties(backend bench_step_runs PROPERTIES TIMEOUT 300 RUN_SERIAL ON)
 
-  add_test(NAME tashdeb_links COMMAND tashdeb)
+  # The whole interface without a window or a graphics card.
+  add_executable(test_app_ui tests/test_app_ui.cpp)
+  tashdeb_warnings(test_app_ui)
+  target_link_libraries(test_app_ui PRIVATE
+    tashdeb_ui tashdeb_imgui SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
+  add_test(NAME app_ui
+    COMMAND test_app_ui $<TARGET_FILE:target_micro> $<TARGET_FILE:target_edge>)
+  set_tests_properties(app_ui PROPERTIES TIMEOUT 120 RUN_SERIAL ON)
+
+  add_test(NAME tashdeb_links COMMAND tashdeb --version)
   if(WIN32)
     set_tests_properties(tashdeb_links PROPERTIES PASS_REGULAR_EXPRESSION "video drivers:.* windows")
   else()

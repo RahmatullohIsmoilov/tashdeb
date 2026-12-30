@@ -2,6 +2,7 @@
 
 #include "backend/debug_backend.hpp"
 #include "backend/step_recorder.hpp"
+#include "backend/target_view.hpp"
 #include "core/cpu_state.hpp"
 #include "core/trace_timeline.hpp"
 
@@ -35,7 +36,7 @@ struct WorkerStatus {
     WorkerState state = WorkerState::NoTarget;
     bool trigger_fired = false;    // the last RunUntilTrigger ended on its rule
     std::optional<StopInfo> last_stop{};  // set if the last command ended on anything but a step
-    double steps_per_second = 0;   // measured, never the requested rate
+    double steps_per_second = 0;   // measured, never the requested rate; 0 = not yet
     std::uint64_t steps = 0;       // since launch; every REP iteration stepped counts
     RegisterSet registers{};       // refreshed at each stop and a few times a second in a run
     std::pair<std::uint64_t, std::uint64_t> user_code_range{};
@@ -72,6 +73,9 @@ public:
     void collapse_loop(std::uint64_t loop_exit_addr);
 
     [[nodiscard]] WorkerStatus status() const;
+    // Copies the newest view of the target if it is not the one in out already, and
+    // returns whether it did. A run updates it about 60 times a second.
+    bool copy_view(TargetView& out) const;
     // True until every command given so far has finished.
     [[nodiscard]] bool busy() const;
 
@@ -118,14 +122,16 @@ private:
                  std::optional<StopInfo> stop = std::nullopt, bool trigger_fired = false);
     void count_step(const StepSnapshot& snapshot);
     void publish_rate(Clock::time_point now);
+    void refresh_view(IDebugBackend& backend);
 
     TraceTimeline& timeline_;
 
-    mutable std::mutex mutex_;  // guards the next four members
+    mutable std::mutex mutex_;  // guards the next five members
     std::condition_variable_any wake_;
     std::deque<Command> queue_;
     bool executing_ = false;
     WorkerStatus status_;
+    TargetView published_view_;
 
     std::atomic<bool> pause_flag_{false};
     std::atomic<bool> has_queued_{false};
@@ -135,7 +141,10 @@ private:
     bool has_target_ = false;
     std::uint64_t steps_ = 0;
     std::uint64_t window_steps_ = 0;
+    bool window_open_ = false;
     Clock::time_point window_start_{};
+    TargetView view_;
+    Clock::time_point view_time_{};
 
     std::jthread thread_;  // last, so it starts after and ends before everything else
 };

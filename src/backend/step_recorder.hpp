@@ -25,12 +25,14 @@ public:
     [[nodiscard]] StopReason run_until_address(IDebugBackend& backend, const RunRequest& request,
                                                StepSnapshot& out, std::string& err) const;
 
-private:
     struct Upcoming {
         StepSnapshot step;  // the registers, bytes and source memory before the step
-        DecodedInstruction instruction;
+        DecodedInstruction instruction;  // without its text
     };
+    // The instruction at RIP, which has not run yet. Empty if there is no valid one.
     [[nodiscard]] std::optional<Upcoming> look_ahead(IDebugBackend& backend) const;
+
+private:
     static void complete(const IDebugBackend& backend, const Upcoming& before, StepSnapshot& out);
 
     InstructionDecoder decoder_;
