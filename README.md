@@ -42,6 +42,9 @@ Everything after the path is passed to the program. You can also start Tashdeb a
 | F9 | Go one recorded step back |
 | Space | Play or pause |
 
+- **Bit Flow** shows the step that just ran: its bytes fly from `RIP` to the decoder, the operands to the ALU, and the result into the registers, the flags or memory. Lower the speed to watch longer.
+- In **Burst Heat** the same panel colors every register bit by how often it flips, from dark (never) through cyan to amber (every 10 steps or more often). A pause keeps the picture.
+- **Point at a bit** to see its weight and how often it flipped. **Click it** to run until it flips.
 - **Microscope** plays 0.5 to 10 instructions per second. **Burst Heat** requests 100 to 5,000 and shows the speed that was really achieved.
 - **Collapse Loop** runs to the end of a loop at full speed. It lights up on the jump back to the start of a loop and on `REP` instructions.
 - **Bit-Trigger** runs until a bit flips or has a value, a flag changes, or `RIP` reaches an address.

@@ -387,9 +387,9 @@ int run(const Options& options) {
     Uint64 last_change = SDL_GetTicks64();
     bool was_idle = false;
     for (;;) {
-        // With the target stopped and no input, every frame would be the same. Drawing
+        // With the target stopped, no animation and no input, every frame would be the same. Drawing
         // it again costs a lot where the CPU draws, as in most virtual machines.
-        if (worker.busy() || ImGui::GetIO().WantTextInput) {
+        if (worker.busy() || ui.is_animating() || ImGui::GetIO().WantTextInput) {
             last_change = SDL_GetTicks64();
         } else if (SDL_GetTicks64() - last_change > kIdleAfterMs) {
             was_idle = true;

@@ -1,5 +1,7 @@
 #include "ui/app_ui.hpp"
 
+#include "ui/draw_util.hpp"
+
 #include <imgui.h>
 #include <imgui_internal.h>  // DockBuilder
 
@@ -20,44 +22,11 @@ constexpr float kRegisterColumns = 25 + 71;  // name and hex value, then 64 bits
 constexpr float kHeadingSize = 1.25F;    // relative to kFontSize
 constexpr float kMagnifiedSize = 1.6F;
 
-constexpr ImU32 rgb(std::uint32_t hex, std::uint32_t alpha = 255) {
-    return IM_COL32((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF, alpha);
-}
-
-namespace color {
-constexpr std::uint32_t kSlateHex = 0x0B1120;
-constexpr std::uint32_t kCyanHex = 0x22D3EE;
-constexpr std::uint32_t kAmberHex = 0xF59E0B;
-constexpr ImU32 kCyan = rgb(kCyanHex);
-constexpr ImU32 kAmber = rgb(kAmberHex);
-constexpr ImU32 kText = rgb(0xE2E8F0);
-constexpr ImU32 kMuted = rgb(0x94A3B8);
-constexpr ImU32 kZero = rgb(0x56657D);
-constexpr ImU32 kUnknown = rgb(0x334155);
-constexpr ImU32 kRed = rgb(0xF87171);
-constexpr ImU32 kGreen = rgb(0x34D399);
-constexpr ImU32 kFlippedToZero = rgb(0xB77408);
-}  // namespace color
-
 constexpr const char* kInstructionWindow = "Instruction & Machine Bits";
+constexpr const char* kCanvasWindow = "Bit Flow";
 constexpr const char* kRegisterWindow = "Registers";
 constexpr const char* kMemoryWindow = "Memory Bus";
 constexpr const char* kTriggerPopup = "bit_trigger";
-
-constexpr std::array<const char*, kTrackedRegisterCount> kRegisterNames = {
-    "RAX", "RCX", "RDX", "RBX", "RSP", "RBP", "RSI", "RDI", "R8",
-    "R9",  "R10", "R11", "R12", "R13", "R14", "R15", "RIP", "RFLAGS"};
-
-struct FlagName {
-    const char* name;
-    std::uint8_t bit;
-};
-constexpr std::array<FlagName, 6> kFlags = {{{"CF", rflags_bit::CF},
-                                             {"PF", rflags_bit::PF},
-                                             {"AF", rflags_bit::AF},
-                                             {"ZF", rflags_bit::ZF},
-                                             {"SF", rflags_bit::SF},
-                                             {"OF", rflags_bit::OF}}};
 
 struct ConditionName {
     const char* name;
@@ -70,64 +39,12 @@ constexpr std::array<ConditionName, 5> kConditions = {
      {"Flag changes", TriggerType::FlagChanged},
      {"RIP reaches address", TriggerType::RipEquals}}};
 
-struct ByteField {
-    const char* name;
-    ByteRange DecodedInstruction::* range;
-    ImU32 text_color;
-};
-constexpr std::array<ByteField, 6> kFields = {
-    {{"Prefix", &DecodedInstruction::prefixes, rgb(0xA78BFA)},
-     {"Opcode", &DecodedInstruction::opcode, color::kCyan},
-     {"ModR/M", &DecodedInstruction::modrm, color::kGreen},
-     {"SIB", &DecodedInstruction::sib, rgb(0xF472B6)},
-     {"Disp", &DecodedInstruction::displacement, rgb(0x60A5FA)},
-     {"Immediate", &DecodedInstruction::immediate, rgb(0xFDE68A)}}};
-
-const ByteField* field_of(const DecodedInstruction& instruction, std::size_t byte) {
-    for (const ByteField& field : kFields) {
-        const ByteRange range = instruction.*field.range;
-        if (byte >= range.offset && byte < std::size_t{range.offset} + range.size) {
-            return &field;
-        }
-    }
-    return nullptr;
-}
-
-ImU32 with_alpha(ImU32 value, float alpha) {
-    const auto a = static_cast<ImU32>(std::clamp(alpha, 0.0F, 1.0F) * 255.0F);
-    return (value & ~static_cast<ImU32>(IM_COL32_A_MASK)) | (a << IM_COL32_A_SHIFT);
-}
-
-ImVec4 vec(ImU32 value) { return ImGui::ColorConvertU32ToFloat4(value); }
-
-// Dear ImGui draws a character into its font texture when it is first used, which
-// allocates memory. Doing it for all of them at once keeps later frames free of that.
 void prepare_font() {
     for (const float size : {1.0F, kHeadingSize, kMagnifiedSize}) {
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * size);
-        ImFontBaked* font = ImGui::GetFontBaked();
-        for (ImWchar character = ' '; character <= '~'; ++character) {
-            (void)font->FindGlyph(character);
-        }
+        prepare_glyphs();
         ImGui::PopFont();
     }
-}
-
-// Makes room for the text of the current window in advance, because the amount changes
-// with every instruction. Allocates in the first frame only.
-void reserve_text(int characters) {
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->VtxBuffer.reserve(characters * 4);
-    draw->IdxBuffer.reserve(characters * 6);
-    draw->CmdBuffer.reserve(16);
-    draw->_Path.reserve(64);  // the outline of one rounded rectangle
-}
-
-// The font is monospaced, so text can be placed by column.
-float char_width() { return ImGui::CalcTextSize("0000000000000000").x / 16.0F; }
-
-void text_at(ImVec2 position, ImU32 text_color, const char* begin, const char* end = nullptr) {
-    ImGui::GetWindowDrawList()->AddText(position, text_color, begin, end);
 }
 
 // Draws the low `count` bits, highest first, with a gap of one column after every
@@ -194,11 +111,6 @@ void tooltip(const char* text) {
 
 std::uint64_t value_mask(std::uint32_t size) {
     return size >= 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (size * 8)) - 1;
-}
-
-const char* flag_name(std::uint8_t bit) {
-    const auto found = std::ranges::find(kFlags, bit, &FlagName::bit);
-    return found == kFlags.end() ? "?" : found->name;
 }
 
 void format_rule(const BitTriggerRule& rule, std::span<char> out) {
@@ -383,12 +295,20 @@ void AppUi::collapse_loop() {
     }
 }
 
+// Also in the middle of a stepped run, which ends when a new command arrives. A native
+// run does not, so a rule on an address has to be paused first.
+bool AppUi::can_run_until_match() const noexcept {
+    return is_busy_ ? is_playing_ || (awaits_trigger_ && active_rule_.type != TriggerType::RipEquals)
+                    : status_.state == WorkerState::Stopped;
+}
+
 void AppUi::run_until_match(const BitTriggerRule& rule) {
-    if (status_.state != WorkerState::Stopped || is_busy_) {
+    if (!can_run_until_match()) {
         return;
     }
     active_rule_ = rule;
     cursor_.reset();
+    is_playing_ = false;
     awaits_trigger_ = true;
     is_busy_ = true;
     worker_.run_until_trigger(rule);
@@ -429,6 +349,7 @@ void AppUi::refresh() {
             awaits_trigger_ = false;
             if (status_.trigger_fired) {
                 mode_ = SpeedMode::Microscope;
+                shows_match_ = true;
             }
         }
     }
@@ -636,9 +557,14 @@ void AppUi::draw() {
     }
     refresh();
     handle_keys();
+    canvas_.update(timeline_, decoder_, canvas_frame());
+    if (std::exchange(shows_match_, false)) {
+        canvas_.replay();  // the run may have shown this step already, without its flow
+    }
     draw_ribbon();
     draw_dock_space(ribbon_height_);
     draw_instruction_panel();
+    draw_canvas_panel();
     draw_register_panel();
     draw_memory_panel();
 }
@@ -847,7 +773,15 @@ void AppUi::draw_status_row() {
                     print(color::kMuted, "%s", "Enter the path of a program and press Launch");
                 }
                 break;
-            case WorkerState::Running: print(color::kGreen, "%s", "Running"); break;
+            case WorkerState::Running:
+                if (awaits_trigger_) {
+                    std::array<char, 64> rule{};
+                    format_rule(active_rule_, rule);
+                    print(color::kGreen, "Running until: %s", rule.data());
+                } else {
+                    print(color::kGreen, "%s", "Running");
+                }
+                break;
             case WorkerState::Stopped:
                 if (status_.trigger_fired) {
                     std::array<char, 64> rule{};
@@ -913,15 +847,13 @@ void AppUi::draw_dock_space(float top) {
     if (ImGui::DockBuilderGetNode(root) == nullptr) {
         ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodeSize(root, size);
-        // In a small window the registers come first: all 64 bits should be visible.
-        const float registers_width = char_width() * (kRegisterColumns + 3);
-        const float left_share = std::clamp(1.0F - registers_width / size.x, 0.28F, 0.38F);
         ImGuiID center = root;
         ImGuiID bottom = 0;
         ImGuiID left = 0;
         ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.34F, &bottom, &center);
-        ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, left_share, &left, &center);
+        ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.28F, &left, &center);
         ImGui::DockBuilderDockWindow(kInstructionWindow, left);
+        ImGui::DockBuilderDockWindow(kCanvasWindow, center);
         ImGui::DockBuilderDockWindow(kRegisterWindow, center);
         ImGui::DockBuilderDockWindow(kMemoryWindow, bottom);
         ImGui::DockBuilderFinish(root);
@@ -1113,6 +1045,46 @@ void AppUi::draw_operand_notes() const {
     if (instruction.is_syscall) {
         ImGui::TextUnformatted("Enters the operating system");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Bit canvas
+// ---------------------------------------------------------------------------
+
+BitCanvas::Frame AppUi::canvas_frame() const noexcept {
+    BitCanvas::Frame frame{shown_.prev_regs, before_};
+    // A recorded step is always shown as a flow, whatever the speed was.
+    frame.show_heat = !cursor_ && (mode_ == SpeedMode::Burst || awaits_trigger_);
+    frame.is_running = is_busy_;
+    frame.can_trigger = can_run_until_match();
+    // Finished just before the next step of a run. A single step may take its time.
+    frame.step_seconds = is_playing_ ? 0.95F / microscope_hz_ : std::max(1.0F / microscope_hz_, 1.0F);
+    if (awaits_trigger_ || (status_.trigger_fired && !cursor_)) {
+        switch (active_rule_.type) {
+            case TriggerType::BitFlips:
+            case TriggerType::BitEqualsOne:
+            case TriggerType::BitEqualsZero:
+                frame.marked = {active_rule_.target_reg, active_rule_.bit_index};
+                break;
+            case TriggerType::FlagChanged:
+                frame.marked = {RegisterId::RFLAGS, active_rule_.bit_index};
+                break;
+            case TriggerType::None:
+            case TriggerType::RipEquals: break;
+        }
+    }
+    return frame;
+}
+
+void AppUi::draw_canvas_panel() {
+    if (ImGui::Begin(kCanvasWindow, nullptr,
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
+        if (const auto bit = canvas_.draw(canvas_frame())) {
+            rule_ = {TriggerType::BitFlips, bit->reg, bit->bit, rule_.target_rip};
+            run_until_match(rule_);
+        }
+    }
+    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------

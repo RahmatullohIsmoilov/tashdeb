@@ -7,6 +7,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -338,6 +339,162 @@ void test_no_allocation() {
     CHECK(allocations_in(100, "rewound") == 0);
 }
 
+// Draws until the animation of the shown step is over.
+void finish_animation(Interface& app) {
+    for (int i = 0; i < 1000 && app.ui.is_animating(); ++i) {
+        app.frame();
+    }
+}
+
+void test_flow_animation() {
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    CHECK(!app.ui.is_animating());
+    app.press(ImGuiKey_F10);
+    REQUIRE(app.settle());
+    CHECK(app.ui.is_animating());
+    float last = app.ui.canvas().progress();
+    CHECK(last < 0.5F);
+    int frames = 0;
+    for (; app.ui.canvas().progress() < 1 && frames < 1000; ++frames) {
+        app.frame();
+        CHECK(app.ui.canvas().progress() > last);
+        last = app.ui.canvas().progress();
+    }
+    CHECK(frames > 30 && frames <= 61);  // one second, and the sum of 60 frames is rounded
+    finish_animation(app);
+    CHECK(!app.ui.is_animating());  // otherwise the window would never rest
+
+    app.press(ImGuiKey_F10);
+    REQUIRE(app.settle());
+    finish_animation(app);
+    app.press(ImGuiKey_F9);  // back: the earlier step as it ended
+    CHECK(app.ui.canvas().progress() == 1);
+    app.press(ImGuiKey_F10);  // forward: the recorded step plays again
+    CHECK(app.ui.canvas().progress() < 0.5F);
+}
+
+void test_flip_counts() {
+    TraceTimeline timeline;
+    StepSnapshot step;
+    step.curr_regs.set(RegisterId::RAX, 0b101);
+    timeline.push(step);
+    StepSnapshot next = step;  // one more iteration of a REP instruction
+    next.prev_regs = step.curr_regs;
+    next.curr_regs.set(RegisterId::RAX, 0b110);
+    StepSnapshot merged = step;
+    merged.curr_regs = next.curr_regs;
+    timeline.replace_latest(merged, next);
+    FlipCounts counts;
+    timeline.copy_flip_counts(counts);
+    CHECK(counts.steps == 2 && timeline.size() == 1);
+    CHECK(counts.flips[0][0] == 2);  // 0 to 1 and back, which the merged entry hides
+    CHECK(counts.flips[0][1] == 1);
+    CHECK(counts.flips[0][2] == 1);
+    const std::uint64_t clears = counts.clears;
+    timeline.clear();
+    timeline.copy_flip_counts(counts);
+    CHECK(counts.clears == clears + 1 && counts.steps == 0 && counts.flips[0][0] == 0);
+}
+
+void test_heat() {
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    const auto heat = [&](RegisterId reg, int bit) {
+        return app.ui.canvas().heat({reg, static_cast<std::uint8_t>(bit)});
+    };
+    CHECK(heat(RegisterId::RIP, 2) == 0);
+    app.ui.set_mode(SpeedMode::Burst);
+    app.ui.toggle_play();
+    REQUIRE(app.frames_until([&] { return app.worker.status().steps >= 1500; }));
+    CHECK(heat(RegisterId::RIP, 2) > 0.9F);  // the loop goes on and on
+    CHECK(heat(RegisterId::RIP, 63) == 0);
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.settle());
+    const float held = heat(RegisterId::RIP, 2);
+    for (int i = 0; i < 100; ++i) {
+        app.frame();
+    }
+    CHECK(heat(RegisterId::RIP, 2) == held);  // a pause keeps the picture
+    CHECK(!app.ui.is_animating());
+    REQUIRE(app.launch(g_micro));
+    CHECK(heat(RegisterId::RIP, 2) == 0);
+}
+
+void test_click_on_bit() {
+    Interface app;
+    app.frame();
+    REQUIRE(app.ui.canvas().position_of({RegisterId::R8, 40}).has_value());
+    app.click(*app.ui.canvas().position_of({RegisterId::R8, 40}));  // nothing is loaded
+    CHECK(app.worker.status().state == WorkerState::NoTarget);
+
+    REQUIRE(app.launch(g_micro));
+    app.click(*app.ui.canvas().position_of({RegisterId::R8, 40}));
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().trigger_fired);
+    CHECK(app.reg(RegisterId::R8) == std::uint64_t{1} << 40);
+    CHECK(app.ui.is_animating());  // the step that matched is played
+}
+
+// In the middle of a burst the heat map has its own places for the bits.
+void test_click_in_burst() {
+    Interface burst;
+    REQUIRE(burst.launch(g_edge, {"spin"}));
+    burst.ui.set_mode(SpeedMode::Burst);
+    burst.ui.toggle_play();
+    REQUIRE(burst.frames_until([&] { return burst.worker.status().steps >= 20; }));
+    CHECK(!burst.ui.canvas().position_of({RegisterId::RIP, 0}).has_value());
+    burst.click(*burst.ui.canvas().position_of({RegisterId::RFLAGS, rflags_bit::DF}));
+    CHECK(burst.worker.busy());  // nothing in the loop changes this flag
+    burst.click(*burst.ui.canvas().position_of({RegisterId::RFLAGS, rflags_bit::PF}));
+    REQUIRE(burst.settle());
+    CHECK(burst.worker.status().trigger_fired);
+    CHECK(burst.ui.mode() == SpeedMode::Microscope);
+}
+
+// Neither memory nor much time may be spent on a frame full of flying bits.
+void test_flow_frames_are_cheap() {
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    std::uint64_t allocations = 0;
+    std::vector<double> milliseconds;
+    milliseconds.reserve(20'000);
+    int largest = 0;
+    for (int i = 0; i < 60; ++i) {
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+        if (i == 30) {  // the tooltip gets a window of its own
+            const ImVec2 at = *app.ui.canvas().position_of({RegisterId::RDX, 3});
+            ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+            for (int frame = 0; frame < 5; ++frame) {
+                app.frame();
+            }
+        }
+        while (app.ui.is_animating()) {
+            const std::uint64_t before = t_allocations;
+            const auto start = std::chrono::steady_clock::now();
+            app.frame();
+            const std::chrono::duration<double, std::milli> spent =
+                std::chrono::steady_clock::now() - start;
+            allocations += i > 0 ? t_allocations - before : 0;
+            milliseconds.push_back(spent.count());
+            for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+                largest = std::max(largest, window->DrawList->VtxBuffer.Size);
+            }
+        }
+    }
+    CHECK(allocations == 0);
+    CHECK(largest < 48'000);  // what the canvas reserves
+    std::ranges::sort(milliseconds);
+    const double median = milliseconds[milliseconds.size() / 2];
+    std::printf("  a frame takes %.2f ms, the slowest 1%% take %.2f ms or more, "
+                "at most %d vertices\n",
+                median, milliseconds[milliseconds.size() * 99 / 100], largest);
+#ifdef NDEBUG
+    CHECK(median < 4);
+#endif
+}
+
 // Every size, scale and mouse position must draw without an assertion or a crash.
 void test_scales_and_sizes() {
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
@@ -372,6 +529,12 @@ constexpr TestCase kTests[] = {
     {"window_pinning", test_window_pinning},
     {"measured_rate", test_measured_rate},
     {"no_allocation", test_no_allocation},
+    {"flow_animation", test_flow_animation},
+    {"flip_counts", test_flip_counts},
+    {"heat", test_heat},
+    {"click_on_bit", test_click_on_bit},
+    {"click_in_burst", test_click_in_burst},
+    {"flow_frames_are_cheap", test_flow_frames_are_cheap},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 
