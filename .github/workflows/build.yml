@@ -25,7 +25,8 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - name: Open the window on a virtual display
         run: |
-          timeout 5 xvfb-run -a ./build/tashdeb --target ./build/target_micro | tee window.log || true
+          # The display and Mesa alone took up to 3.5 seconds to start on these machines.
+          timeout 20 xvfb-run -a ./build/tashdeb --target ./build/target_micro | tee window.log || true
           grep "^OpenGL" window.log
       - name: Stepping speed of this runner
         run: ./build/bench_step ./build/target_micro 2
