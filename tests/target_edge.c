@@ -12,6 +12,7 @@
  *   crash    writes to address 8
  *   caught   the same, but the program has a handler, which exits with 5
  *   flags    pushes RFLAGS and fails if it can see the debugger's trap flag
+ *   syscall  makes a short system call three times
  *   spin     loops forever
  *   block    waits forever for another thread
  *
@@ -32,6 +33,7 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -245,6 +247,20 @@ TD_NOINLINE uint64_t td_flags(void) {
     return __readeflags();
 }
 
+/* ---- syscall ---- */
+
+TD_NOINLINE void td_syscall(void) {
+    int i;
+    for (i = 0; i < 3; ++i) {
+#if defined(_WIN32)
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+    td_sink++;
+}
+
 /* ---- crash, caught, spin, block ---- */
 
 TD_NOINLINE void td_crash(void) {
@@ -302,7 +318,7 @@ TD_NOINLINE void td_block(void) {
 
 struct td_table {
     char magic[16];
-    const volatile void* address[15];
+    const volatile void* address[16];
 };
 
 /* Not const: the loader fills in the addresses of a relocated program. */
@@ -324,6 +340,7 @@ struct td_table td_edge_table = {
         (const volatile void*)&td_shared_calls,
         (const volatile void*)&td_global,
         (const volatile void*)td_flags,
+        (const volatile void*)td_syscall,
     },
 };
 
@@ -368,6 +385,10 @@ int main(int argc, char** argv) {
     if (strcmp(scenario, "flags") == 0) {
         return (td_flags() & 0x100) == 0 ? 0 : 1;
     }
+    if (strcmp(scenario, "syscall") == 0) {
+        td_syscall();
+        return 0;
+    }
     if (strcmp(scenario, "spin") == 0) {
         td_spin();
         return 1;
@@ -377,6 +398,6 @@ int main(int argc, char** argv) {
         return 1;
     }
     printf("usage: target_edge exit|recurse|threads|longjmp|riprel|tls|rep|"
-           "crash|caught|flags|spin|block\n");
+           "crash|caught|flags|syscall|spin|block\n");
     return 2;
 }

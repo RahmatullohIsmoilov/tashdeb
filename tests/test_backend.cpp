@@ -49,9 +49,9 @@ struct EdgeTable {
     std::array<char, 16> magic{};
     std::uint64_t exit_inside = 0, before_sort = 0, after_sort = 0, shared = 0, jump_out = 0;
     std::uint64_t riprel = 0, tls = 0, rep_movsb = 0, repe_cmpsb = 0, crash = 0, spin = 0;
-    std::uint64_t block = 0, shared_calls = 0, global = 0, flags = 0;
+    std::uint64_t block = 0, shared_calls = 0, global = 0, flags = 0, syscall = 0;
 };
-static_assert(sizeof(EdgeTable) == 16 + 15 * 8);
+static_assert(sizeof(EdgeTable) == 16 + 16 * 8);
 
 #if defined(_WIN32)
 constexpr RegisterId kFirstArgument = RegisterId::RCX;
@@ -485,6 +485,36 @@ void test_trap_flag_hidden() {
     CHECK(s.exited_with(0));
 }
 
+void test_step_over_syscall() {
+    EdgeSession s;
+    REQUIRE(s.start("syscall"));
+    REQUIRE(s.run_to(s.at.syscall) == StopReason::BreakpointHit);
+    const auto return_address = peek<std::uint64_t>(*s.backend, s.rsp());
+    int system_calls = 0;
+    for (int i = 0; i < 20'000 && s.rip() != return_address; ++i) {
+        REQUIRE(s.backend->step_instruction(s.snapshot, s.err));
+        const auto& bytes = s.snapshot.instruction_bytes;
+        if (bytes[0] != 0x0F || bytes[1] != 0x05) {
+            continue;
+        }
+        // Exactly the system call ran: RIP is right behind it, RSP is unchanged.
+        ++system_calls;
+        const bool exact = s.rip() == s.snapshot.prev_regs.rip + 2 &&
+                           s.rsp() == s.snapshot.prev_regs.get(RegisterId::RSP);
+        if (!CHECK(exact)) {
+            std::printf("  RIP moved by %lld, RSP by %lld\n",
+                        static_cast<long long>(s.rip() - s.snapshot.prev_regs.rip),
+                        static_cast<long long>(s.rsp() -
+                                               s.snapshot.prev_regs.get(RegisterId::RSP)));
+        }
+        CHECK((s.snapshot.curr_regs.get(RegisterId::R11) & 0x100) == 0);
+    }
+    CHECK(s.rip() == return_address);
+    CHECK(system_calls == 3);
+    CHECK(s.run_to_exit() == StopReason::TargetExited);
+    CHECK(s.exited_with(0));
+}
+
 // Sets the flag after a delay, as the UI thread would.
 class DelayedPause {
 public:
@@ -685,6 +715,7 @@ constexpr TestCase kTests[] = {
     {"crash", test_crash},
     {"caught_crash", test_caught_crash},
     {"trap_flag_hidden", test_trap_flag_hidden},
+    {"step_over_syscall", test_step_over_syscall},
     {"pause_native_run", test_pause_native_run},
     {"pause_blocked_target", test_pause_blocked_target},
     {"worker", test_worker},
