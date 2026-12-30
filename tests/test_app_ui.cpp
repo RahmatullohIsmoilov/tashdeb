@@ -15,6 +15,8 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 using namespace tashdeb;
 using namespace std::chrono_literals;
@@ -27,8 +29,15 @@ std::string g_micro;
 std::string g_edge;
 thread_local std::uint64_t t_allocations = 0;  // the worker thread has its own count
 
-void* counted_malloc(std::size_t size) {
+// While this is set, every allocation of the thread is printed, to find its cause.
+thread_local const char* t_expect_none = nullptr;
+
+void* counted_malloc(std::size_t size, const char* by) {
     ++t_allocations;
+    if (const char* phase = std::exchange(t_expect_none, nullptr)) {  // printf may allocate
+        std::printf("  %s: %s allocated %zu bytes\n", phase, by, size);
+        t_expect_none = phase;
+    }
     return std::malloc(size != 0 ? size : 1);
 }
 
@@ -54,7 +63,7 @@ struct Interface {
     AppUi ui{worker, timeline};
 
     explicit Interface(float scale = 1.0F, ImVec2 size = {1400, 860}) {
-        ImGui::SetAllocatorFunctions([](std::size_t bytes, void*) { return counted_malloc(bytes); },
+        ImGui::SetAllocatorFunctions([](std::size_t bytes, void*) { return counted_malloc(bytes, "Dear ImGui"); },
                                      [](void* memory, void*) { std::free(memory); });
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
@@ -207,7 +216,8 @@ void test_collapse() {
     CHECK(app.reg(RegisterId::RCX) == 0);
     CHECK(!app.ui.can_collapse());
 
-    app.press(ImGuiKey_Space);
+    // On Windows the program returns into the system, thousands of steps from its end.
+    app.worker.run_burst(0);
     REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
     CHECK(app.worker.status().last_stop->reason == StopReason::TargetExited);
 }
@@ -290,25 +300,33 @@ void test_measured_rate() {
 void test_no_allocation() {
     Interface app;
     REQUIRE(app.launch(g_edge, {"spin"}));
-    const auto allocations_in = [&](int frames) {
+    const auto allocations_in = [&](int frames, const char* phase = nullptr) {
         const std::uint64_t before = t_allocations;
+        t_expect_none = phase;
         for (int i = 0; i < frames; ++i) {
             std::this_thread::sleep_for(1ms);
+            const std::uint64_t so_far = t_allocations;
             app.frame();
+            if (phase != nullptr && t_allocations != so_far) {
+                const auto& instruction = app.ui.instruction();
+                std::printf("  in frame %d, showing: %s\n", i,
+                            instruction ? instruction->text.data() : "no instruction");
+            }
         }
+        t_expect_none = nullptr;
         return t_allocations - before;
     };
     app.ui.set_mode(SpeedMode::Burst);
     app.ui.toggle_play();
     (void)allocations_in(300);  // buffers grow to their final size
-    CHECK(allocations_in(300) == 0);
+    CHECK(allocations_in(300, "burst") == 0);
     app.ui.toggle_play();
     REQUIRE(app.settle());
     (void)allocations_in(20);
-    CHECK(allocations_in(100) == 0);
+    CHECK(allocations_in(100, "stopped") == 0);
     app.press(ImGuiKey_F9);
     (void)allocations_in(20);
-    CHECK(allocations_in(100) == 0);
+    CHECK(allocations_in(100, "rewound") == 0);
 }
 
 // Every size, scale and mouse position must draw without an assertion or a crash.
@@ -351,7 +369,7 @@ constexpr TestCase kTests[] = {
 }  // namespace
 
 void* operator new(std::size_t size) {
-    if (void* memory = counted_malloc(size)) {
+    if (void* memory = counted_malloc(size, "operator new")) {
         return memory;
     }
     throw std::bad_alloc();
