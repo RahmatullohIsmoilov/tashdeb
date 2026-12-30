@@ -103,7 +103,8 @@ struct StepSnapshot {
     std::uint32_t thread_id = 0;
     std::uint32_t mem_access_size = 0;  // bytes per access; the values hold at most the low 8
     std::array<std::uint8_t, kMaxInstructionBytes> instruction_bytes{};
-    std::uint8_t instruction_len = 0;
+    std::uint8_t instruction_len = 0;  // 0 = no instruction ran, a handler was entered
+    bool is_native_run = false;  // covers several instructions; the bytes show the first
 
     // MEMORY has a known before and after only when the instruction read and wrote
     // the same address, as in `xor [rsp], rcx`. Otherwise its delta is empty.

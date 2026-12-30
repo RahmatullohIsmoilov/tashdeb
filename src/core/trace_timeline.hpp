@@ -27,6 +27,14 @@ public:
         ++total_;
     }
 
+    // Rewrites the newest entry, for a REP instruction that goes on.
+    void replace_latest(const StepSnapshot& step) {
+        const std::scoped_lock lock(mutex_);
+        if (total_ > 0) {
+            ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())] = step;
+        }
+    }
+
     void clear() {
         const std::scoped_lock lock(mutex_);
         total_ = 0;
@@ -39,7 +47,7 @@ public:
         return size_locked();
     }
 
-    // Steps pushed since the last clear(), including those already overwritten.
+    // Entries pushed since the last clear(), including those already overwritten.
     [[nodiscard]] std::uint64_t total_pushed() const {
         const std::scoped_lock lock(mutex_);
         return total_;

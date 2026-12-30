@@ -1,6 +1,7 @@
 // Measures how many instructions per second this machine can single-step.
 // Usage: bench_step <path to target_micro> [seconds per measurement, default 5]
 #include "backend/debug_backend.hpp"
+#include "backend/step_recorder.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -13,8 +14,11 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // Relaunching the target is not part of the measured time.
-bool measure(const char* label, const char* target, double seconds, bool capture) {
+enum class Capture { Nothing, Registers, RegistersAndMemory };
+
+bool measure(const char* label, const char* target, double seconds, Capture capture) {
     const auto backend = tashdeb::create_native_backend();
+    const tashdeb::StepRecorder recorder;
     std::uint64_t steps = 0;
     std::uint64_t launches = 0;
     Clock::duration stepping{};
@@ -28,8 +32,15 @@ bool measure(const char* label, const char* target, double seconds, bool capture
         ++launches;
         tashdeb::StepSnapshot snapshot;
         std::uint64_t run_steps = 0;
+        const auto step = [&] {
+            switch (capture) {
+                case Capture::Nothing: return backend->step_only(error);
+                case Capture::Registers: return backend->step_instruction(snapshot, error);
+                default: return recorder.step(*backend, snapshot, error);
+            }
+        };
         const auto start = Clock::now();
-        while (capture ? backend->step_instruction(snapshot, error) : backend->step_only(error)) {
+        while (step()) {
             ++run_steps;
         }
         stepping += Clock::now() - start;
@@ -61,7 +72,9 @@ int main(int argc, char** argv) {
 #ifndef NDEBUG
     std::printf("note: this is a Debug build; measure with Release\n");
 #endif
-    const bool ok = measure("stepping only", argv[1], seconds, false) &&
-                    measure("with full snapshot", argv[1], seconds, true);
+    const bool ok = measure("stepping only", argv[1], seconds, Capture::Nothing) &&
+                    measure("with registers", argv[1], seconds, Capture::Registers) &&
+                    measure("with registers, memory", argv[1], seconds,
+                            Capture::RegistersAndMemory);
     return ok ? 0 : 1;
 }
