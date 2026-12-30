@@ -674,6 +674,19 @@ void test_decoder_matches_cpu() {
             std::printf("  mismatch at 0x%llx: %s\n",
                         static_cast<unsigned long long>(step.prev_regs.rip),
                         instruction->text.data());
+            std::printf("    RIP moved by %lld, read 0x%llx = 0x%llx, wrote 0x%llx\n",
+                        static_cast<long long>(step.curr_regs.rip - step.prev_regs.rip),
+                        static_cast<unsigned long long>(step.mem_read_addr),
+                        static_cast<unsigned long long>(step.mem_read_val),
+                        static_cast<unsigned long long>(step.mem_write_addr));
+            for (std::size_t i = 0; i < kTrackedRegisterCount; ++i) {
+                const BitDelta delta = step.delta(static_cast<RegisterId>(i));
+                if (delta.flipped() != 0) {
+                    std::printf("    register %zu: 0x%llx -> 0x%llx\n", i,
+                                static_cast<unsigned long long>(delta.before),
+                                static_cast<unsigned long long>(delta.after));
+                }
+            }
         }
     }
     CHECK(mismatches == 0);
@@ -808,6 +821,13 @@ void test_worker_rep() {
                 CHECK(timeline.total_pushed() == entries + 1);
             } else {
                 worker.run_burst(0);  // to the end of the program
+                if (!wait_idle(worker)) {
+                    const auto status = worker.status();
+                    std::printf("  still running: %llu steps, %.0f steps/sec, RIP 0x%llx\n",
+                                static_cast<unsigned long long>(status.steps),
+                                status.steps_per_second,
+                                static_cast<unsigned long long>(status.registers.rip));
+                }
                 REQUIRE(wait_idle(worker));
                 CHECK(worker.status().state == WorkerState::Exited);
             }
