@@ -23,6 +23,8 @@ jobs:
       - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure
+      - name: Stepping speed of this runner
+        run: ./build/bench_step ./build/target_micro 2
 
   windows:
     runs-on: windows-latest
@@ -31,3 +33,5 @@ jobs:
       - run: cmake -B build
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Stepping speed of this runner
+        run: .\build\Release\bench_step.exe .\build\Release\target_micro.exe 2
