@@ -86,7 +86,14 @@ bool StepRecorder::step(IDebugBackend& backend, StepSnapshot& out, std::string& 
     }
     // Length 0: a signal or exception handler was entered and the instruction did not run.
     if (before && out.instruction_len != 0 && out.prev_regs.rip == before->step.prev_regs.rip) {
-        complete(backend, *before, out);
+        const DecodedInstruction& instruction = before->instruction;
+        const bool sets_rip = instruction.is_rep || instruction.is_syscall ||
+                              instruction.write_regs.contains(RegisterId::RIP);
+        if (!sets_rip && out.curr_regs.rip != instruction.fallthrough_addr) {
+            out.is_native_run = true;
+        } else {
+            complete(backend, *before, out);
+        }
     }
     return true;
 }

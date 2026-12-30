@@ -14,7 +14,9 @@ namespace tashdeb {
 class StepRecorder {
 public:
     // Like IDebugBackend::step_instruction. One step of a REP instruction is one
-    // iteration and has rep_count 1, or 0 if its counter already was 0.
+    // iteration and has rep_count 1, or 0 if its counter already was 0. Some virtual
+    // machines lose the stop after CPUID, so that the next instruction runs as well.
+    // Such a step has is_native_run set.
     [[nodiscard]] bool step(IDebugBackend& backend, StepSnapshot& out, std::string& err) const;
 
     // Like IDebugBackend::run_until_address. If the target is on a REP instruction and

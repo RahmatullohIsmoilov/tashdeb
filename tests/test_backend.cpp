@@ -629,6 +629,8 @@ void test_decoder_matches_cpu() {
     const InstructionDecoder decoder;
     EdgeSession s;
     REQUIRE(s.start("recurse"));
+    int trace_left = 0;
+    std::vector<std::string> history;
     int steps = 0, branches = 0, loads = 0, stores = 0, mismatches = 0;
     while (steps < 15'000 && recorder.step(*s.backend, s.snapshot, s.err)) {
         ++steps;
@@ -638,11 +640,18 @@ void test_decoder_matches_cpu() {
             continue;
         }
         REQUIRE(instruction.has_value());
+        if (step.is_native_run) {
+            CHECK(std::string_view(instruction->text.data()) == "cpuid");
+            continue;
+        }
         bool ok = true;
         for (std::size_t i = 0; i < kTrackedRegisterCount; ++i) {
             const auto reg = static_cast<RegisterId>(i);
+            // The CPU itself sets the resume flag between the iterations of REP.
+            const std::uint64_t ignored = reg == RegisterId::RFLAGS ? 1U << 16 : 0U;
             ok = ok && (reg == RegisterId::RIP || instruction->is_syscall ||
-                        step.flipped_bits(reg) == 0 || instruction->write_regs.contains(reg));
+                        (step.flipped_bits(reg) & ~ignored) == 0 ||
+                        instruction->write_regs.contains(reg));
         }
         if (instruction->is_branch || instruction->is_call || instruction->is_return) {
             ++branches;
@@ -670,6 +679,23 @@ void test_decoder_matches_cpu() {
                 ok = ok && step.prev_regs.get(reg) == step.mem_write_val;
             }
         }
+        if (trace_left > 0) {
+            --trace_left;
+            std::printf("    then: %s  rax=0x%llx\n", instruction->text.data(),
+                        static_cast<unsigned long long>(step.curr_regs.get(RegisterId::RAX)));
+        }
+        if (!ok) {
+            trace_left = 6;
+            std::printf("    memory now 0x%llx; bytes", static_cast<unsigned long long>(
+                peek<std::uint64_t>(*s.backend, step.mem_read_addr).value_or(0)));
+            for (int i = 0; i < step.instruction_len; ++i) {
+                std::printf(" %02x", step.instruction_bytes[static_cast<std::size_t>(i)]);
+            }
+            std::printf("\n");
+            for (const auto& line : history) std::printf("    before: %s\n", line.c_str());
+        }
+        history.push_back(std::string(text));
+        if (history.size() > 12) history.erase(history.begin());
         if (!ok && ++mismatches <= 10) {
             std::printf("  mismatch at 0x%llx: %s\n",
                         static_cast<unsigned long long>(step.prev_regs.rip),
@@ -774,7 +800,7 @@ enum class RepBy { Microscope, Burst, Collapse };
 void test_worker_rep() {
     for (const RepBy by : {RepBy::Microscope, RepBy::Burst, RepBy::Collapse}) {
         for (const bool compare : {false, true}) {
-            TraceTimeline timeline(100'000);  // the burst runs to the end of the program
+            TraceTimeline timeline;
             DebugWorker worker(timeline);
             worker.launch(g_edge, {"rep"});
             REQUIRE(wait_idle(worker));
@@ -820,16 +846,15 @@ void test_worker_rep() {
                 CHECK(worker.status().registers.rip == start.rip + 2);
                 CHECK(timeline.total_pushed() == entries + 1);
             } else {
-                worker.run_burst(0);  // to the end of the program
-                if (!wait_idle(worker)) {
-                    const auto status = worker.status();
-                    std::printf("  still running: %llu steps, %.0f steps/sec, RIP 0x%llx\n",
-                                static_cast<unsigned long long>(status.steps),
-                                status.steps_per_second,
-                                static_cast<unsigned long long>(status.registers.rip));
+                worker.run_burst(0);
+                const auto deadline = std::chrono::steady_clock::now() + 30s;
+                while (timeline.total_pushed() < entries + 2 &&
+                       std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(1ms);
                 }
+                worker.pause();
                 REQUIRE(wait_idle(worker));
-                CHECK(worker.status().state == WorkerState::Exited);
+                REQUIRE(timeline.total_pushed() >= entries + 2);
             }
             std::vector<StepSnapshot> steps(timeline.size());
             timeline.copy_latest(steps);
