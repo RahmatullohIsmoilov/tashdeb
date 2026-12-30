@@ -1,0 +1,17 @@
+build/
+build-*/
+out/
+cmake-build-*/
+.cache/
+.vs/
+.vscode/
+.idea/
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.a
+*.so
+*.dll
+.DS_Store
