@@ -120,6 +120,7 @@ void reserve_text(int characters) {
     draw->VtxBuffer.reserve(characters * 4);
     draw->IdxBuffer.reserve(characters * 6);
     draw->CmdBuffer.reserve(16);
+    draw->_Path.reserve(64);  // the outline of one rounded rectangle
 }
 
 // The font is monospaced, so text can be placed by column.
@@ -935,6 +936,7 @@ void AppUi::draw_dock_space(float top) {
 
 void AppUi::draw_instruction_panel() {
     if (ImGui::Begin(kInstructionWindow, nullptr, ImGuiWindowFlags_NoCollapse)) {
+        reserve_text(200);  // no text, but the scrollbars of both parts are drawn here
         draw_listing(ImGui::GetContentRegionAvail().y * 0.45F);
         ImGui::Separator();
         if (ImGui::BeginChild("bits", {0, 0}, ImGuiChildFlags_None,
