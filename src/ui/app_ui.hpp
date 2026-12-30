@@ -1,0 +1,141 @@
+#pragma once
+
+#include "backend/debug_worker.hpp"
+#include "backend/target_view.hpp"
+#include "core/cpu_state.hpp"
+#include "core/decoder.hpp"
+#include "core/trace_timeline.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace tashdeb {
+
+enum class SpeedMode : std::uint8_t {
+    Microscope,  // 0.5 to 10 steps per second, to watch
+    Burst,       // 100 to 5,000 steps per second requested
+};
+
+// Sets the dark oscilloscope style for a display scale: 1.0 = 96 DPI, 2.0 = 200%.
+// Needs a current Dear ImGui context.
+void apply_theme(float scale);
+
+// The whole user interface. It only copies data out of the worker and the timeline and
+// never waits for the target. draw() allocates no heap memory once its windows exist.
+//
+// The UI shows one position in the recorded history: the state in front of an entry
+// and the instruction that runs next. The live position is behind the newest entry.
+class AppUi {
+public:
+    AppUi(DebugWorker& worker, const TraceTimeline& timeline);
+
+    // One frame, between ImGui::NewFrame() and ImGui::Render().
+    void draw();
+
+    // What the buttons and keys do. An action that is not possible now does nothing.
+    void launch(const std::string& path, std::vector<std::string> args = {});
+    void stop();
+    void step();         // F10: one step, or one entry forward in the history
+    void rewind();       // F9: one entry back
+    void toggle_play();  // Space
+    void collapse_loop();
+    void run_until_match(const BitTriggerRule& rule);
+    void set_mode(SpeedMode mode);
+
+    [[nodiscard]] SpeedMode mode() const noexcept { return mode_; }
+    [[nodiscard]] bool is_rewound() const noexcept { return cursor_.has_value(); }
+    [[nodiscard]] bool can_collapse() const noexcept;
+    // The shown registers and the instruction that runs next, as of the last draw().
+    [[nodiscard]] const RegisterSet& registers() const noexcept { return shown_.prev_regs; }
+    [[nodiscard]] const std::optional<DecodedInstruction>& instruction() const noexcept {
+        return instruction_;
+    }
+
+private:
+    struct ListingRow {
+        std::uint64_t address = 0;
+        std::array<char, 128> text{};  // as in DecodedInstruction
+        bool is_loop_branch = false;
+    };
+    struct Listing {
+        std::array<ListingRow, TargetView::kCodeSize> rows{};
+        std::size_t count = 0;
+        std::size_t current = 0;
+        std::uint64_t end = 0;      // address behind the last row
+        bool is_history = false;    // recorded steps instead of neighbouring code
+        bool scroll_to_current = false;
+    };
+    // Which bits of a memory window the last update changed.
+    struct ByteChanges {
+        MemoryWindow window{};
+        std::array<std::uint8_t, MemoryWindow::kSize> flipped{};
+        std::array<float, MemoryWindow::kSize> heat{};  // 1 = just now, fades during a run
+    };
+
+    void refresh();
+    void refresh_position();
+    void refresh_listing();
+    [[nodiscard]] bool keep_listing();
+    [[nodiscard]] bool list_code();
+    void list_history();
+    void add_row(const DecodedInstruction& instruction, std::uint64_t address);
+    void track_changes(ByteChanges& changes, const MemoryWindow& window, bool same_step) const;
+    void handle_keys();
+    void start_run();
+
+    void draw_ribbon();
+    void draw_target_row();
+    void draw_transport_row();
+    void draw_speed_controls();
+    void draw_trigger_popup();
+    void draw_status_row();
+    void draw_dock_space(float top);
+    void draw_instruction_panel();
+    void draw_listing(float height);
+    void draw_machine_bits();
+    void draw_operand_notes() const;
+    void draw_register_panel();
+    void draw_memory_panel();
+
+    [[nodiscard]] bool is_live_and_stopped() const noexcept;
+
+    DebugWorker& worker_;
+    const TraceTimeline& timeline_;
+    InstructionDecoder decoder_;
+
+    std::array<char, 1024> path_{};
+    std::string args_path_;  // the arguments belong to this program only
+    std::vector<std::string> args_;
+
+    SpeedMode mode_ = SpeedMode::Microscope;
+    float microscope_hz_ = 2.0F;
+    float burst_hz_ = 1000.0F;
+    bool is_playing_ = false;     // the worker runs because of toggle_play()
+    bool awaits_trigger_ = false;
+    BitTriggerRule rule_{TriggerType::BitFlips, RegisterId::RAX, 0, 0};  // being edited
+    BitTriggerRule active_rule_{};  // of the last trigger run
+    bool memory_shows_operand_ = false;
+
+    // Refreshed at the start of every frame.
+    WorkerStatus status_;
+    bool is_busy_ = false;
+    TargetView view_;
+    std::uint64_t total_ = 0;
+    std::optional<std::uint64_t> cursor_;  // empty = live
+    StepSnapshot shown_;                    // prev_regs is the shown state
+    std::optional<StepSnapshot> before_;    // the step that led to it
+    std::optional<DecodedInstruction> instruction_;
+    Listing listing_;
+    ByteChanges stack_changes_;
+    ByteChanges operand_changes_;
+    float seconds_since_view_ = 0;
+    float seconds_since_scroll_ = 0;
+    float ribbon_height_ = 0;
+    float prepared_font_size_ = 0;
+};
+
+}  // namespace tashdeb

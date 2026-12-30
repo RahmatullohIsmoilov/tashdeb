@@ -9,6 +9,9 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr auto kRateWindow = 250ms;
+// A shorter rest of a window says little, and must not replace the last full one.
+constexpr auto kShortestRateWindow = 100ms;
+constexpr auto kViewInterval = 15ms;
 // Sleeping for less than this costs more accuracy than it brings.
 constexpr auto kShortestSleep = 2ms;
 constexpr double kSlowestHz = 0.01;
@@ -86,6 +89,15 @@ WorkerStatus DebugWorker::status() const {
     return status_;
 }
 
+bool DebugWorker::copy_view(TargetView& out) const {
+    const std::scoped_lock lock(mutex_);
+    if (out.sequence == published_view_.sequence) {
+        return false;
+    }
+    out = published_view_;
+    return true;
+}
+
 bool DebugWorker::busy() const {
     const std::scoped_lock lock(mutex_);
     return executing_ || !queue_.empty();
@@ -135,7 +147,7 @@ void DebugWorker::sleep_until(Clock::time_point deadline) {
 
 void DebugWorker::begin_run(IDebugBackend& backend) {
     window_steps_ = 0;
-    window_start_ = Clock::now();
+    window_open_ = false;
     const std::scoped_lock lock(mutex_);
     status_.state = WorkerState::Running;
     status_.trigger_fired = false;
@@ -149,6 +161,10 @@ void DebugWorker::end_run(IDebugBackend& backend, const std::string& message,
                           std::optional<StopInfo> stop, bool trigger_fired) {
     publish_rate(Clock::now());
     const auto registers = backend.registers();
+    if (backend.is_running()) {
+        capture_view(backend, recorder_, view_);
+        ++view_.sequence;
+    }
     const std::scoped_lock lock(mutex_);
     if (backend.is_running()) {
         status_.state = WorkerState::Stopped;
@@ -158,6 +174,7 @@ void DebugWorker::end_run(IDebugBackend& backend, const std::string& message,
     if (registers) {
         status_.registers = *registers;
     }
+    published_view_ = view_;
     status_.steps = steps_;
     status_.last_stop = stop;
     status_.trigger_fired = trigger_fired;
@@ -169,18 +186,27 @@ void DebugWorker::end_run(IDebugBackend& backend, const std::string& message,
 }
 
 void DebugWorker::publish_rate(Clock::time_point now) {
-    const double seconds = std::chrono::duration<double>(now - window_start_).count();
+    const auto elapsed = now - window_start_;
+    const double seconds = std::chrono::duration<double>(elapsed).count();
     const std::scoped_lock lock(mutex_);
     status_.steps = steps_;
-    if (window_steps_ > 0 && seconds > 0) {
+    if (window_steps_ > 0 && seconds > 0 &&
+        (elapsed >= kShortestRateWindow || status_.steps_per_second == 0)) {
         status_.steps_per_second = static_cast<double>(window_steps_) / seconds;
     }
 }
 
 void DebugWorker::count_step(const StepSnapshot& snapshot) {
     ++steps_;
-    ++window_steps_;
     const auto now = Clock::now();
+    if (!window_open_) {
+        // The clock starts at the end of the first step. Counting that step as well
+        // would report twice the real rate at a few steps per second.
+        window_open_ = true;
+        window_start_ = now;
+        return;
+    }
+    ++window_steps_;
     if (now - window_start_ >= kRateWindow) {
         publish_rate(now);
         window_start_ = now;
@@ -190,6 +216,19 @@ void DebugWorker::count_step(const StepSnapshot& snapshot) {
     }
 }
 
+// In the middle of a run. end_run() takes the final view.
+void DebugWorker::refresh_view(IDebugBackend& backend) {
+    const auto now = Clock::now();
+    if (now - view_time_ < kViewInterval) {
+        return;
+    }
+    view_time_ = now;
+    capture_view(backend, recorder_, view_);
+    ++view_.sequence;
+    const std::scoped_lock lock(mutex_);
+    published_view_ = view_;
+}
+
 bool DebugWorker::step(IDebugBackend& backend, StepSnapshot& snapshot) {
     std::string error;
     if (!recorder_.step(backend, snapshot, error)) {
@@ -197,6 +236,8 @@ bool DebugWorker::step(IDebugBackend& backend, StepSnapshot& snapshot) {
         return false;
     }
     count_step(snapshot);
+    view_.last_step = snapshot;
+    view_.has_last_step = true;
     return true;
 }
 
@@ -216,9 +257,16 @@ void DebugWorker::execute(IDebugBackend& backend, const Launch& command) {
     begin_run(backend);
     timeline_.clear();
     steps_ = 0;
+    // The sequence goes on, so that a reader notices the new target.
+    const std::uint64_t sequence = view_.sequence + 1;
+    view_ = {};
+    view_.sequence = sequence;
     std::string error;
     has_target_ = backend.launch(command.exe_path, command.args, error);
     if (has_target_) {
+        if (const auto registers = backend.registers()) {
+            view_.entry = registers->rip;
+        }
         end_run(backend, "");
     } else {
         end_run(backend, error, backend.last_stop());
@@ -271,6 +319,7 @@ void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
         } else {
             timeline_.push(snapshot);
         }
+        refresh_view(backend);
     }
     end_run(backend, "");
 }
@@ -294,6 +343,7 @@ void DebugWorker::execute(IDebugBackend& backend, const RunUntilTrigger& command
             end_run(backend, "", std::nullopt, true);
             return;
         }
+        refresh_view(backend);
     }
     end_run(backend, "");
 }
@@ -315,6 +365,8 @@ void DebugWorker::run_to(IDebugBackend& backend, const RunRequest& request, bool
     if (backend.is_running() && reason != StopReason::Error) {
         timeline_.push(snapshot);
         ++steps_;
+        view_.last_step = snapshot;
+        view_.has_last_step = true;
     }
     end_run(backend, message, backend.last_stop(),
             is_trigger && reason == StopReason::BreakpointHit);

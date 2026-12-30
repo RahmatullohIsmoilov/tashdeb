@@ -61,6 +61,16 @@ public:
         return ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())];
     }
 
+    // The entry with this number, counted from 0 since the last clear(). Empty if it
+    // does not exist yet or was already overwritten.
+    [[nodiscard]] std::optional<StepSnapshot> at(std::uint64_t number) const {
+        const std::scoped_lock lock(mutex_);
+        if (number >= total_ || total_ - number > ring_.size()) {
+            return std::nullopt;
+        }
+        return ring_[static_cast<std::size_t>(number % ring_.size())];
+    }
+
     // Copies the newest steps into out, oldest first, and returns how many.
     std::size_t copy_latest(std::span<StepSnapshot> out) const {
         const std::scoped_lock lock(mutex_);

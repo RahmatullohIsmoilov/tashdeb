@@ -19,10 +19,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libgl1-mesa-dev libegl1-mesa-dev libx11-dev \
             libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev \
-            wayland-protocols libxkbcommon-dev
+            wayland-protocols libxkbcommon-dev libdecor-0-dev libgl1-mesa-dri xvfb
       - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure
+      - name: Open the window on a virtual display
+        run: |
+          timeout 5 xvfb-run -a ./build/tashdeb --target ./build/target_micro | tee window.log || true
+          grep "^OpenGL" window.log
       - name: Stepping speed of this runner
         run: ./build/bench_step ./build/target_micro 2
 
