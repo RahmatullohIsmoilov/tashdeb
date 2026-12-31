@@ -1,12 +1,12 @@
 #include "ui/file_browser.hpp"
 
 #include "ui/draw_util.hpp"
+#include "ui/safe_text.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTextCharFromUtf8
 
 #include <algorithm>
-#include <cstdio>
 #include <string_view>
 #include <utility>
 
@@ -15,49 +15,34 @@ namespace {
 
 constexpr const char* kWindow = "Choose a program";
 
-// The small form of a Latin, Greek or Cyrillic letter. The C library would need the
-// language of the system for this.
-unsigned int to_small(unsigned int c) {
-    const auto in = [c](unsigned int first, unsigned int last) { return c >= first && c <= last; };
-    if (in('A', 'Z') || (in(0xC0, 0xDE) && c != 0xD7) || in(0x391, 0x3AB) || in(0x410, 0x42F)) {
-        return c + 0x20;
-    }
-    if (in(0x400, 0x40F)) {
-        return c + 0x50;
-    }
-    // In these ranges every capital letter stands in front of its small one.
-    if (in(0x100, 0x12F) || in(0x14A, 0x177) || in(0x460, 0x481) || in(0x48A, 0x4BF) ||
-        in(0x4D0, 0x52F)) {
-        return c | 1U;
-    }
-    return in(0x4C1, 0x4CE) ? c + (c & 1U) : c;
-}
-
-unsigned int next_letter(std::string_view& text) {
-    unsigned int code = 0;
-    const int size = ImTextCharFromUtf8(&code, text.data(), text.data() + text.size());
-    text.remove_prefix(std::min(static_cast<std::size_t>(std::max(size, 1)), text.size()));
-    return to_small(code);
-}
-
-bool begins_with(std::string_view text, std::string_view part) {
-    while (!part.empty()) {
-        if (text.empty() || next_letter(text) != next_letter(part)) {
-            return false;
+// Draws the end of a long path on one line, because the end says more than the start.
+void draw_path(std::string_view path, FontFallback& fonts) {
+    constexpr std::size_t kShown = 512;
+    if (path.size() > kShown) {
+        path.remove_prefix(path.size() - kShown);
+        while (!path.empty() && (static_cast<unsigned char>(path.front()) & 0xC0U) == 0x80) {
+            path.remove_prefix(1);  // the rest of a letter that was cut
         }
     }
-    return true;
-}
-
-// Does not care about capital letters.
-bool contains(std::string_view text, std::string_view part) {
-    while (!begins_with(text, part)) {
-        if (text.empty()) {
-            return false;
+    std::array<char, kShown + 1> text;
+    const std::size_t length = safe_text(path, text);
+    fonts.need({text.data(), length});
+    const char* begin = text.data();
+    const char* const end = begin + length;
+    const float room = ImGui::GetContentRegionAvail().x;
+    float width = ImGui::CalcTextSize(begin, end).x;
+    if (width > room || path.size() == kShown) {
+        const float dots = ImGui::CalcTextSize("...").x;
+        while (begin < end && width + dots > room) {
+            unsigned int code = 0;
+            const char* next = begin + std::max(ImTextCharFromUtf8(&code, begin, end), 1);
+            width -= ImGui::CalcTextSize(begin, next).x;
+            begin = next;
         }
-        (void)next_letter(text);
+        ImGui::TextUnformatted("...");
+        ImGui::SameLine(0, 0);
     }
-    return true;
+    ImGui::TextUnformatted(begin, end);
 }
 
 void draw_folder_icon(ImVec2 at, float size) {
@@ -111,10 +96,6 @@ void FileBrowser::receive_listing() {
         return;
     }
     listing_ = std::move(*arrived);
-    fonts_.need(listing_.folder);
-    for (const FolderEntry& entry : listing_.entries) {
-        fonts_.need(entry.name);
-    }
     filter_[0] = '\0';
     ++visit_;
     focus_filter_ = true;
@@ -129,14 +110,14 @@ void FileBrowser::receive_listing() {
 }
 
 void FileBrowser::apply_filter() {
-    const std::string_view wanted = filter_.data();
+    const std::string wanted = small_letters(filter_.data());
     rows_.clear();
     for (std::size_t i = 0; i < listing_.entries.size(); ++i) {
         const std::string& name = listing_.entries[i].name;
         // Hidden ones appear when a dot is typed, or when the user comes from there.
         const bool is_hidden = name.starts_with('.') && !wanted.starts_with('.') &&
                                name != select_next_ && name != listing_.file;
-        if (!is_hidden && contains(name, wanted)) {
+        if (!is_hidden && listing_.entries[i].key.find(wanted) != std::string::npos) {
             rows_.push_back(i);
         }
     }
@@ -191,9 +172,7 @@ void FileBrowser::draw_places() {
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted(listing_.folder.empty() ? "Drives" : listing_.folder.c_str());
-    ImGui::PopTextWrapPos();
+    draw_path(listing_.folder.empty() ? "Drives" : std::string_view(listing_.folder), fonts_);
 }
 
 bool FileBrowser::draw_entries(float height) {
@@ -226,7 +205,9 @@ bool FileBrowser::draw_entries(float height) {
                 if (entry.is_folder) {
                     draw_folder_icon(at, size);
                 }
-                text_at({at.x + size * 1.5F, at.y}, color::kText, entry.name.c_str());
+                std::array<char, 1024> name;  // no system allows longer ones
+                fonts_.need({name.data(), safe_text(entry.name, name)});
+                text_at({at.x + size * 1.5F, at.y}, color::kText, name.data());
             }
         }
     }
@@ -248,7 +229,8 @@ void FileBrowser::draw_status() const {
         ImGui::TextDisabled(filter_[0] != '\0' ? "Nothing here has this name"
                                                : "No programs or folders here");
     } else {
-        ImGui::TextDisabled("Folders and programs only");
+        ImGui::TextDisabled(listing_.is_cut ? "Too many entries, some are not shown"
+                                            : "Folders and programs only");
     }
 }
 

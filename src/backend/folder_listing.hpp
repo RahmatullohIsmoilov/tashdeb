@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -10,7 +11,8 @@
 namespace tashdeb {
 
 struct FolderEntry {
-    std::string name;  // UTF-8
+    std::string name;  // UTF-8, as the system gives it: it may hold any character
+    std::string key;   // the name in small letters, to search and to sort
     bool is_folder = false;
 };
 
@@ -23,8 +25,12 @@ struct FolderListing {
     std::optional<std::string> parent;  // empty = there is nothing above
     std::string file;                   // the requested path named this file in the folder
     std::vector<FolderEntry> entries;
+    bool is_cut = false;  // there are more than the limit
     FolderError error = FolderError::None;
 };
+
+// Keeps a folder with millions of entries from taking all memory.
+inline constexpr std::size_t kMaxEntries = 20'000;
 
 // Asks for the list of drives. On Linux that is the root folder.
 inline constexpr const char* kDrives = "";
@@ -35,7 +41,11 @@ inline constexpr const char* kHomeFolder = "~";
 // Without that folder either, reads the working directory. May take long, for example
 // on a network drive. Returns early once `cancelled` is set.
 [[nodiscard]] FolderListing list_folder(const std::string& path,
-                                        const std::atomic<bool>& cancelled);
+                                        const std::atomic<bool>& cancelled,
+                                        std::size_t max_entries = kMaxEntries);
+
+// Latin, Greek and Cyrillic capital letters become small ones. Other bytes stay.
+[[nodiscard]] std::string small_letters(std::string text);
 
 [[nodiscard]] std::string join_path(const std::string& folder, const std::string& name);
 

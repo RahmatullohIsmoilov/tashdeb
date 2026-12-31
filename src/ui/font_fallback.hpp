@@ -12,7 +12,7 @@ namespace tashdeb {
 // for a Cyrillic file name. Until then it costs neither time nor memory.
 class FontFallback {
 public:
-    // Call this for every text that comes from outside, when it changes.
+    // For every text that comes from outside. Cheap enough for the visible ones per frame.
     void need(std::string_view text);
     // Call this between two frames. True if there is a new font, which discards all
     // characters that were drawn before.

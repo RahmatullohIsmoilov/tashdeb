@@ -5,11 +5,13 @@
 #include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/safe_text.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -702,6 +705,22 @@ void test_folder_listing() {
     CHECK(list_folder(folder.text, cancelled).entries.empty());
 }
 
+// The middle of the buttons "..." and "Launch". With "Stop", they stand at the right end
+// of the first row.
+std::pair<ImVec2, ImVec2> button_places() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const auto width = [&](const char* label) {
+        return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2 + style.ItemSpacing.x;
+    };
+    ImGui::NewFrame();
+    const float launch = ImGui::GetIO().DisplaySize.x - style.WindowPadding.x - width("Stop") -
+                         width("Launch") / 2;
+    const float browse = launch - (width("Launch") + width("...")) / 2;
+    const float y = style.WindowPadding.y + ImGui::GetFrameHeight() / 2;
+    ImGui::EndFrame();
+    return {{browse, y}, {launch, y}};
+}
+
 // The whole way with the mouse and the keyboard, from the "..." button to a launch.
 void test_file_browser() {
     const ProgramFolder folder;
@@ -717,18 +736,9 @@ void test_file_browser() {
         app.frame();
         app.frame();
     };
-    // The buttons "...", "Launch" and "Stop" stand at the right end of the first row.
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const auto width = [&](const char* label) {
-        return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2 + style.ItemSpacing.x;
-    };
-    ImGui::NewFrame();
-    const float launch_x = 1400 - style.WindowPadding.x - width("Stop") - width("Launch") / 2;
-    const float browse_x = launch_x - (width("Launch") + width("...")) / 2;
-    const float row_y = style.WindowPadding.y + ImGui::GetFrameHeight() / 2;
-    ImGui::EndFrame();
+    const auto [browse, launch] = button_places();
 
-    app.click({browse_x, row_y});
+    app.click(browse);
     REQUIRE(browser.is_open());
     REQUIRE(app.frames_until(loaded));
     std::atomic<bool> cancelled = false;
@@ -738,7 +748,7 @@ void test_file_browser() {
     CHECK(app.ui.path()[0] == '\0');
 
     REQUIRE(app.launch(join_path(folder.text, "Alpha.exe")));
-    app.click({browse_x, row_y});
+    app.click(browse);
     REQUIRE(app.frames_until(loaded));
     CHECK(selected() == "Alpha.exe");  // the program in the path field
     const std::uint64_t steps = app.worker.status().steps;
@@ -749,14 +759,14 @@ void test_file_browser() {
     CHECK(browser.is_open());
 
     app.press(ImGuiKey_Escape);
-    app.click({browse_x, row_y});
+    app.click(browse);
     REQUIRE(app.frames_until(loaded));
     type("DAS");  // Latin letters find nothing in Cyrillic
     CHECK(browser.selected() == nullptr);
     app.press(ImGuiKey_Enter);
     CHECK(browser.is_open());
     app.press(ImGuiKey_Escape);
-    app.click({browse_x, row_y});
+    app.click(browse);
     REQUIRE(app.frames_until(loaded));
     type(reinterpret_cast<const char*>(u8"аСТ"));  // capital letters make no difference
     CHECK(selected() == kPrograms);
@@ -788,7 +798,7 @@ void test_file_browser() {
     CHECK(app.ui.path() == program);
     app.ui.stop();
     REQUIRE(app.settle());
-    app.click({launch_x, row_y});
+    app.click(launch);
     REQUIRE(app.settle());
     CHECK(app.worker.status().state == WorkerState::Stopped);  // it is a real program
     app.ui.stop();  // Windows cannot delete the file of a running program
@@ -797,7 +807,7 @@ void test_file_browser() {
     // A double-click opens a folder. Row 0 is "zoo", because ".hidden" is hidden.
     app.ui.launch(join_path(folder.text, "typing err"));
     REQUIRE(app.settle());
-    app.click({browse_x, row_y});
+    app.click(browse);
     REQUIRE(app.frames_until(loaded));
     const ImGuiWindow* entries = nullptr;
     for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
@@ -806,7 +816,8 @@ void test_file_browser() {
         }
     }
     REQUIRE(entries != nullptr);
-    const ImVec2 row{entries->Pos.x + 100, entries->Pos.y + style.WindowPadding.y + 5};
+    const ImVec2 row{entries->Pos.x + 100,
+                     entries->Pos.y + ImGui::GetStyle().WindowPadding.y + 5};
     app.click(row);
     CHECK(selected() == "zoo");
     app.click(row);
@@ -842,6 +853,142 @@ void test_other_alphabets() {
     REQUIRE(app.settle());
     app.ui.launch(reinterpret_cast<const char*>(u8"/日本"));  // no font has it: still no crash
     REQUIRE(app.settle());
+}
+
+std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
+
+std::string repeated(const char8_t* text, int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+        result += utf8(text);
+    }
+    return result;
+}
+
+void test_safe_text() {
+    std::array<char, 64> out{};
+    const auto safe = [&](const std::string& text) {
+        const std::size_t length = safe_text(text, out);
+        CHECK(length < out.size() && out[length] == '\0');
+        return std::string(out.data(), length);
+    };
+    for (const char8_t* good : {u8"plain name.exe", u8"Oʻzbekcha қўғҳ", u8"é й e\u0301", u8"日本", u8"مَرْحَبًا"}) {
+        CHECK(safe(utf8(good)) == utf8(good));
+    }
+    CHECK(safe("a\nb\tc\x1B[31m\x7F") == "a?b?c?[31m?");
+    CHECK(safe(utf8(u8"x\u202Egpj.exe")) == "x?gpj.exe");  // would read as "xexe.jpg"
+    CHECK(safe(utf8(u8"a\u200B\uFEFF\u2066b")) == "a???b");
+    CHECK(safe("a" + repeated(u8"\u0301", 200) + "b") == utf8(u8"a\u0301\u0301?b"));
+    CHECK(safe(utf8(u8"\u0645") + repeated(u8"\u064B\u0651", 200)) ==
+          utf8(u8"\u0645\u064B\u0651?"));
+    CHECK(safe("a\xFF" "b\xD0") == "a?b?");
+    CHECK(safe(std::string(63, 'a')) == std::string(63, 'a'));
+    CHECK(safe(std::string(64, 'a')) == std::string(60, 'a') + "...");
+    CHECK(safe(repeated(u8"ж", 100)) == repeated(u8"ж", 30) + "...");
+    for (std::size_t size = 1; size < 8; ++size) {  // tiny buffers stay in bounds
+        out.fill('#');
+        CHECK(safe_text("abcdefghij", std::span(out).first(size)) == size - 1);
+        CHECK(out[size] == '#');
+    }
+    CHECK(small_letters(utf8(u8"ABC ÀÉ ΑΩ ДЁЎҚҒҲ")) == utf8(u8"abc àé αω дёўқғҳ"));
+    CHECK(small_letters("\xD0") == "\xD0");
+}
+
+// Names made to freeze, crash or garble the window.
+void test_text_bombs() {
+    // Short enough for the 260 characters of a whole path on Windows.
+    std::vector<std::string> names = {
+        "zalgo" + repeated(u8"\u0301\u0489", 50),
+        utf8(u8"مرحبا") + repeated(u8"\u064B\u0651\u0670", 33),
+        repeated(u8"\uFDFD", 80),  // one Arabic character as wide as a sentence
+        repeated(u8"\uFDFA", 80),
+        utf8(u8"สวัสดี") + repeated(u8"\u0E49", 60),
+        utf8(u8"నమస్తే \u0C1C\u0C4D\u0C1E\u200C\u0C3E नमस्ते"),
+        utf8(u8"שלום \u202E\u202D\u2066\u2067exe.txt"),
+        repeated(u8"\u200B\u2060", 40),
+        repeated(u8"\U0001F4A3\U0001F469\u200D\U0001F467", 10),
+        std::string(110, 'W'),
+        repeated(u8"日本", 40)};
+#ifndef _WIN32
+    names.emplace_back("line\nbreak\r\ttab\x1B[2J\x01");
+    names.emplace_back("invalid \xFF\xFE\xC0\xAF\xED\xA0\x80 %s%n ##");
+    names.emplace_back(255, 'M');
+#endif
+    const ProgramFolder folder;
+    const std::filesystem::path bombs = folder.root / "bombs";
+    for (const std::string& name : names) {
+        std::filesystem::create_directories(
+            bombs / std::filesystem::path(std::u8string(name.begin(), name.end())));
+    }
+    std::atomic<bool> cancelled = false;
+    const std::string where = join_path(folder.text, "bombs");
+    const FolderListing listing = list_folder(where, cancelled);
+    CHECK(listing.entries.size() == names.size());
+
+    Interface app;
+    const FileBrowser& browser = app.ui.browser();
+    app.ui.launch(join_path(where, "none"));  // the button starts in this folder
+    REQUIRE(app.settle());
+    const float ribbon_height = ImGui::FindWindowByName("Ribbon")->Size.y;
+    app.click(button_places().first);
+    REQUIRE(app.frames_until([&] { return !browser.is_loading(); }));
+    REQUIRE(browser.listing().entries.size() == names.size());
+    double slowest = 0;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        app.press(ImGuiKey_DownArrow);
+        const std::chrono::duration<double, std::milli> spent =
+            std::chrono::steady_clock::now() - start;
+        slowest = std::max(slowest, spent.count());
+        REQUIRE(browser.selected() != nullptr);
+        CHECK(browser.selected()->name == listing.entries[i].name);  // only drawn differently
+    }
+    for (int i = 0; i < 20; ++i) {
+        app.frame();
+    }
+    const std::uint64_t before = t_allocations;
+    for (int i = 0; i < 50; ++i) {
+        app.frame();
+    }
+    CHECK(t_allocations == before);
+    app.press(ImGuiKey_Escape);
+
+    // The same names as the path of the program and in the message below it.
+    for (const std::string& name : names) {
+        app.ui.launch(join_path(where, name), {name, std::string(20'000, 'x')});
+        REQUIRE(app.settle());
+        CHECK(app.worker.status().state == WorkerState::NoTarget);
+        // A long message may move the step counter to the next line, and nothing more.
+        CHECK(ImGui::FindWindowByName("Ribbon")->Size.y <=
+              ribbon_height + ImGui::GetFrameHeightWithSpacing());
+    }
+    app.ui.launch(repeated(u8"\u0301", 20'000));  // much longer than the field
+    REQUIRE(app.settle());
+    app.click(button_places().first);
+    REQUIRE(app.frames_until([&] { return !browser.is_loading(); }));
+    const ImTextureData* texture = ImGui::GetIO().Fonts->TexData;
+    std::printf("  the slowest key press takes %.1f ms, all letters %d x %d pixels\n", slowest,
+                texture->Width, texture->Height);
+    CHECK(slowest < 250);
+    CHECK(texture->Width * texture->Height <= 2048 * 2048);
+}
+
+void test_huge_folder() {
+    const ProgramFolder folder;
+    std::atomic<bool> cancelled = false;
+    CHECK(!list_folder(folder.text, cancelled, 5).is_cut);  // exactly as many as there are
+    const FolderListing cut = list_folder(folder.text, cancelled, 4);
+    CHECK(cut.is_cut && cut.entries.size() == 4);
+
+    // The most entries there can be, with names that make a search as slow as possible.
+    const std::vector<std::string> keys(kMaxEntries, std::string(250, 'a'));
+    const std::string wanted = std::string(120, 'a') + "b";
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(std::ranges::none_of(
+        keys, [&](const std::string& key) { return key.find(wanted) != std::string::npos; }));
+    const std::chrono::duration<double, std::milli> spent =
+        std::chrono::steady_clock::now() - start;
+    std::printf("  the slowest search takes %.1f ms\n", spent.count());
 }
 
 // Every size, scale and mouse position must draw without an assertion or a crash.
@@ -890,6 +1037,9 @@ constexpr TestCase kTests[] = {
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
     {"other_alphabets", test_other_alphabets},
+    {"safe_text", test_safe_text},
+    {"text_bombs", test_text_bombs},
+    {"huge_folder", test_huge_folder},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 

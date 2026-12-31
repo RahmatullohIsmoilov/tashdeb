@@ -38,19 +38,34 @@ std::string to_text(const fs::path& path) {
     return std::string(text.begin(), text.end());
 }
 
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+// The C library would need the language of the system for this. Every letter here takes
+// two bytes in UTF-8, before and after.
+unsigned int to_small(unsigned int c) {
+    const auto in = [c](unsigned int first, unsigned int last) { return c >= first && c <= last; };
+    if ((in(0xC0, 0xDE) && c != 0xD7) || in(0x391, 0x3AB) || in(0x410, 0x42F)) {
+        return c + 0x20;
+    }
+    if (in(0x400, 0x40F)) {
+        return c + 0x50;
+    }
+    // In these ranges every capital letter stands in front of its small one.
+    if (in(0x100, 0x12F) || in(0x14A, 0x177) || in(0x460, 0x481) || in(0x48A, 0x4BF) ||
+        in(0x4D0, 0x52F)) {
+        return c | 1U;
+    }
+    return in(0x4C1, 0x4CE) ? c + (c & 1U) : c;
+}
 
 bool comes_first(const FolderEntry& a, const FolderEntry& b) {
     if (a.is_folder != b.is_folder) {
         return a.is_folder;
     }
-    const auto less = [](char x, char y) {
-        return static_cast<unsigned char>(lower(x)) < static_cast<unsigned char>(lower(y));
-    };
-    if (std::ranges::lexicographical_compare(a.name, b.name, less)) {
-        return true;
-    }
-    return !std::ranges::lexicographical_compare(b.name, a.name, less) && a.name < b.name;
+    return a.key != b.key ? a.key < b.key : a.name < b.name;
+}
+
+void add_entry(FolderListing& listing, std::string name, bool is_folder) {
+    std::string key = small_letters(name);
+    listing.entries.push_back({std::move(name), std::move(key), is_folder});
 }
 
 #ifdef _WIN32
@@ -72,7 +87,7 @@ FolderListing list_drives() {
     const DWORD drives = ::GetLogicalDrives();  // does not touch the drives themselves
     for (int i = 0; i < 26; ++i) {
         if ((drives >> i & 1U) != 0) {
-            listing.entries.push_back({std::string(1, static_cast<char>('A' + i)) + ":\\", true});
+            add_entry(listing, std::string(1, static_cast<char>('A' + i)) + ":\\", true);
         }
     }
     return listing;
@@ -144,11 +159,28 @@ Place find_place(const std::string& path) {
 
 }  // namespace
 
+std::string small_letters(std::string text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto first = static_cast<unsigned char>(text[i]);
+        if (first >= 'A' && first <= 'Z') {
+            text[i] = static_cast<char>(first - 'A' + 'a');
+        } else if (first >= 0xC3 && first <= 0xD4 && i + 1 < text.size() &&
+                   (static_cast<unsigned char>(text[i + 1]) & 0xC0U) == 0x80) {
+            const unsigned int second = static_cast<unsigned char>(text[i + 1]);
+            const unsigned int code = to_small((first & 0x1FU) << 6U | (second & 0x3FU));
+            text[i] = static_cast<char>(0xC0U | code >> 6U);
+            text[++i] = static_cast<char>(0x80U | (code & 0x3FU));
+        }
+    }
+    return text;
+}
+
 std::string join_path(const std::string& folder, const std::string& name) {
     return folder.empty() ? name : to_text(to_path(folder) / to_path(name));
 }
 
-FolderListing list_folder(const std::string& path, const std::atomic<bool>& cancelled) {
+FolderListing list_folder(const std::string& path, const std::atomic<bool>& cancelled,
+                          std::size_t max_entries) {
 #ifdef _WIN32
     if (path == kDrives) {
         return list_drives();
@@ -175,7 +207,11 @@ FolderListing list_folder(const std::string& path, const std::atomic<bool>& canc
             std::error_code ignored;  // of a link that leads nowhere, for example
             const bool is_folder = it->is_directory(ignored);
             if (is_folder || is_program(*it)) {
-                listing.entries.push_back({to_text(it->path().filename()), is_folder});
+                if (listing.entries.size() == max_entries) {
+                    listing.is_cut = true;
+                    break;
+                }
+                add_entry(listing, to_text(it->path().filename()), is_folder);
             }
         } catch (const std::system_error&) {
             // Windows allows names that are not valid text. Such a file cannot be shown.

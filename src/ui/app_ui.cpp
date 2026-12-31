@@ -1,6 +1,7 @@
 #include "ui/app_ui.hpp"
 
 #include "ui/draw_util.hpp"
+#include "ui/safe_text.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // DockBuilder
@@ -669,7 +670,9 @@ void AppUi::draw_target_row() {
         ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
         ImGui::TextUnformatted("Arguments:");
         for (const std::string& arg : args_) {
-            ImGui::TextUnformatted(arg.c_str());
+            std::array<char, 128> safe;
+            safe_text(arg, safe);
+            ImGui::TextUnformatted(safe.data());
         }
         ImGui::EndTooltip();
     }
@@ -895,8 +898,10 @@ void AppUi::draw_status_row() {
                 break;
         }
     }
+    std::array<char, 256> safe;  // a message can hold the path of the program
+    fonts_.need({safe.data(), safe_text(text.data(), safe)});
     ImGui::PushStyleColor(ImGuiCol_Text, text_color);
-    ImGui::TextUnformatted(text.data());
+    ImGui::TextUnformatted(safe.data());
     ImGui::PopStyleColor();
 
     const auto add = [&](ImU32 wanted, const char* format, auto... values) {

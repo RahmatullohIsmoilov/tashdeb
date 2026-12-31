@@ -145,7 +145,7 @@ target_link_libraries(tashdeb_engine PUBLIC Zydis Threads::Threads)
 
 add_library(tashdeb_ui STATIC
   src/ui/app_ui.cpp src/ui/bit_canvas.cpp src/ui/file_browser.cpp
-  src/ui/font_fallback.cpp)
+  src/ui/font_fallback.cpp src/ui/safe_text.cpp)
 tashdeb_warnings(tashdeb_ui)
 target_link_libraries(tashdeb_ui PUBLIC tashdeb_engine)
 target_include_directories(tashdeb_ui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")

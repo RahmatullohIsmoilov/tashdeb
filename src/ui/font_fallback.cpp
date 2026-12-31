@@ -9,10 +9,16 @@
 
 namespace tashdeb {
 
+namespace {
+
+constexpr std::size_t kEnough = 256;  // to choose a font
+
+}  // namespace
+
 void FontFallback::need(std::string_view text) {
     ImFont* font = ImGui::GetIO().Fonts->Fonts[0];
     const char* const end = text.data() + text.size();
-    for (const char* at = text.data(); at < end && !is_exhausted_;) {
+    for (const char* at = text.data(); at < end && !is_exhausted_ && missing_.size() < kEnough;) {
         if (static_cast<unsigned char>(*at) < 0x80) {
             ++at;
             continue;
