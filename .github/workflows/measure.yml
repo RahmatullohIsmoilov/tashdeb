@@ -12,11 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [35a6a4cf6ad0416c8485df6a66665108afa6c321, 83ac8c080cfacf8069f491b484966ef166759f56, dfe9e2d02a72896ddcd5eb4e2a1c10ab525c89e1, 7b8830b2c2040431c5434a0f4c7ba42ffec22ddd]
+        ref: [7b8830b2c2040431c5434a0f4c7ba42ffec22ddd, head]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
+          ref: ${{ matrix.ref == 'head' && github.event.pull_request.head.sha || matrix.ref }}
       - run: cmake -B build -DBUILD_TESTING=OFF
       - run: cmake --build build --config Release --parallel --target tashdeb
       - name: Software OpenGL from the Qt package on PyPI
@@ -26,12 +26,16 @@ jobs:
           Copy-Item (Get-ChildItem qt -Recurse -Filter opengl32sw.dll) build\Release\opengl32.dll
       - name: Measure
         run: |
-          1..6 | ForEach-Object {
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool K32EmptyWorkingSet(IntPtr h);'
+          1..4 | ForEach-Object {
             $p = Start-Process build\Release\tashdeb.exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
             Start-Sleep 10
             $m = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($p.Id)"
             "private working set $($m.WorkingSetPrivate / 1024) K, private bytes $($m.PrivateBytes / 1024) K"
-            if ($_ -eq 6) { Get-Content out.txt, err.txt; (Get-Process -Id $p.Id).Modules.ModuleName -join ' ' }
+            [W.K]::K32EmptyWorkingSet($p.Handle) | Out-Null
+            Start-Sleep 8
+            $m = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($p.Id)"
+            "  after a trim: $($m.WorkingSetPrivate / 1024) K"
             Stop-Process -Id $p.Id
             Start-Sleep 1
           }

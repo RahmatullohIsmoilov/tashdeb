@@ -16,6 +16,7 @@
 #include "backend/instruction_info.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -59,17 +60,38 @@ private:
     return reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
 }
 
-[[nodiscard]] std::string error_text(const std::string& what, DWORD error) {
-    char* buffer = nullptr;
-    const DWORD length = ::FormatMessageA(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        nullptr, error, 0, reinterpret_cast<char*>(&buffer), 0, nullptr);
-    std::string text(buffer != nullptr ? buffer : "", length);
-    ::LocalFree(buffer);
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-        text.pop_back();
+// What the system says about an error, in its own language, as UTF-8.
+[[nodiscard]] std::string system_text(DWORD error) {
+    std::array<wchar_t, 512> wide{};
+    DWORD length = ::FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                    nullptr, error, 0, wide.data(),
+                                    static_cast<DWORD>(wide.size()), nullptr);
+    while (length > 0 && (wide[length - 1] == L'\n' || wide[length - 1] == L'\r' ||
+                          wide[length - 1] == L' ')) {
+        --length;
     }
-    return what + ": " + text + " (error " + std::to_string(error) + ")";
+    std::array<char, 1536> text;
+    const int size =
+        length == 0 ? 0
+                    : ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(length),
+                                            text.data(), static_cast<int>(text.size()), nullptr,
+                                            nullptr);
+    return {text.data(), static_cast<std::size_t>(std::max(size, 0))};
+}
+
+[[nodiscard]] std::string error_text(const std::string& what, DWORD error) {
+    switch (error) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_INVALID_NAME: return what + ": there is no such file";
+        case ERROR_ACCESS_DENIED: return what + ": access was denied";
+        case ERROR_BAD_EXE_FORMAT:
+        case ERROR_EXE_MACHINE_TYPE_MISMATCH:
+            return what + ": it is not a program for this system";
+        case ERROR_ELEVATION_REQUIRED: return what + ": it needs administrator rights";
+        default:
+            return what + ": " + system_text(error) + " (error " + std::to_string(error) + ")";
+    }
 }
 
 [[nodiscard]] std::wstring widen(const std::string& text) {
@@ -136,7 +158,7 @@ void append_argument(std::wstring& command_line, const std::wstring& argument) {
         case EXCEPTION_INT_DIVIDE_BY_ZERO: return "integer division by zero";
         case EXCEPTION_INT_OVERFLOW: return "integer overflow";
         case EXCEPTION_STACK_OVERFLOW: return "stack overflow";
-        case EXCEPTION_BREAKPOINT: return "int3 in the target";
+        case EXCEPTION_BREAKPOINT: return "int3 in the program";
         case 0xE06D7363: return "unhandled C++ exception";
         case 0xC0000409: return "fail-fast or stack buffer overrun";
         case 0xC0000374: return "heap corruption";
@@ -602,7 +624,7 @@ StopReason Win32Backend::report_fault(const Event& fault, std::string& err) {
 }
 
 StopReason Win32Backend::report_exit(std::string& err) {
-    err = "target exited with code " + std::to_string(last_stop_.code);
+    err = "the program ended with code " + std::to_string(last_stop_.code);
     return StopReason::TargetExited;
 }
 
@@ -698,7 +720,7 @@ bool Win32Backend::step_thread(DWORD thread_id, std::string& err) {
 
 bool Win32Backend::step_only(std::string& err) {
     if (!is_running()) {
-        (void)report(StopReason::Error, err, "no target is running");
+        (void)report(StopReason::Error, err, "no program is running");
         return false;
     }
     if (const auto fault = std::exchange(pending_fault_, std::nullopt)) {
@@ -719,7 +741,7 @@ bool Win32Backend::step_instruction(StepSnapshot& out, std::string& err) {
     }
     const auto regs = read_registers(main_thread_);
     if (!regs) {
-        (void)report(StopReason::Error, err, "cannot read the target's registers");
+        (void)report(StopReason::Error, err, "cannot read the registers of the program");
         return false;
     }
     out.curr_regs = *regs;
@@ -830,7 +852,7 @@ StopReason Win32Backend::run_native(const RunRequest& req, std::string& err) {
 StopReason Win32Backend::run_until_address(const RunRequest& request, StepSnapshot& out,
                                            std::string& err) {
     if (!is_running()) {
-        return report(StopReason::Error, err, "no target is running");
+        return report(StopReason::Error, err, "no program is running");
     }
     RunRequest req = request;
     if (req.thread_id == 0) {

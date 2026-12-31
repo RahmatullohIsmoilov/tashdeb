@@ -10,4 +10,8 @@ namespace tashdeb {
 // Makes the folder for it. False if that is not possible.
 [[nodiscard]] bool make_settings_folder();
 
+// Gives memory back to the system that was freed but is still held for later, for example
+// after a large folder was shown. Takes a few milliseconds, so call it when nothing moves.
+void release_unused_memory();
+
 }  // namespace tashdeb

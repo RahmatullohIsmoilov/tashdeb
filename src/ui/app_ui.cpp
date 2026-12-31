@@ -153,6 +153,18 @@ void overlay(MemoryWindow& window, std::uint64_t address, std::uint64_t value,
     }
 }
 
+// The only texts of Dear ImGui itself that can appear here. It keeps the pointers.
+void translate_imgui() {
+    const std::array<ImGuiLocEntry, 2> entries = {
+        {{ImGuiLocKey_DockingHideTabBar, tr_label(Text::hide_tab_bar)},
+         {ImGuiLocKey_DockingDragToUndockOrMoveNode, tr(Text::move_panels_tip)}}};
+    ImGui::LocalizeRegisterEntries(entries.data(), static_cast<int>(entries.size()));
+}
+
+bool has_glyph(unsigned int code) {
+    return ImGui::GetIO().Fonts->Fonts[0]->IsGlyphInFont(static_cast<ImWchar>(code));
+}
+
 }  // namespace
 
 void apply_theme(float scale) {
@@ -365,9 +377,19 @@ void AppUi::handle_keys() {
 // Data for this frame
 // ---------------------------------------------------------------------------
 
+// Only a new message or a new language takes memory here.
+void AppUi::refresh_message() {
+    if (!std::exchange(is_message_old_, false) && status_.message == message_source_) {
+        return;
+    }
+    message_source_ = status_.message;
+    message_ = translate_message(message_source_.data(), has_glyph);
+}
+
 void AppUi::refresh() {
     is_busy_ = worker_.busy();
     status_ = worker_.status();
+    refresh_message();
     if (!is_busy_) {
         is_playing_ = false;
         if (awaits_trigger_) {
@@ -605,12 +627,13 @@ void AppUi::prepare_frame() {
         if (fonts_.load()) {
             prepared_font_size_ = 0;
         }
-        (void)use_language(std::exchange(next_language_, {}), [](unsigned int code) {
-            return ImGui::GetIO().Fonts->Fonts[0]->IsGlyphInFont(static_cast<ImWchar>(code));
-        });
+        (void)use_language(std::exchange(next_language_, {}), has_glyph);
+        translate_imgui();
+        is_message_old_ = true;
     }
     if (fonts_.load()) {
         prepared_font_size_ = 0;
+        is_message_old_ = true;
     }
 }
 
@@ -903,9 +926,7 @@ void AppUi::draw_trigger_popup() {
 }
 
 void AppUi::draw_status_row() {
-    std::array<char, 256> message;
-    safe_text(status_.message.data(), message);
-    const bool has_message = message[0] != '\0';
+    const bool has_message = !message_.empty();
     const StopReason reason = status_.last_stop ? status_.last_stop->reason : StopReason::Paused;
     const auto show = [](ImU32 text_color, const char* text) {
         ImGui::PushStyleColor(ImGuiCol_Text, text_color);
@@ -921,7 +942,7 @@ void AppUi::draw_status_row() {
                     show(color::kMuted, tr(Text::enter_path));
                 } else if (has_message && args_path_ == path_.data()) {
                     // Why this program did not start. It can hold its path.
-                    OutsideText(message.data(), fonts_).item(color::kRed);
+                    OutsideText::ready(message_, fonts_).item(color::kRed);
                 } else {
                     show(color::kMuted, tr(Text::press_launch));
                 }
@@ -940,7 +961,7 @@ void AppUi::draw_status_row() {
                     show(color::kAmber,
                          filled<Text::trigger_matched>(rule_text(active_rule_).data()).data());
                 } else if (has_message && reason != StopReason::Paused) {
-                    OutsideText(message.data(), fonts_).item(color::kRed);
+                    OutsideText::ready(message_, fonts_).item(color::kRed);
                 } else {
                     const auto [first, last] = status_.user_code_range;
                     const std::uint64_t rip = status_.registers.rip;
@@ -950,10 +971,13 @@ void AppUi::draw_status_row() {
                 }
                 break;
             case WorkerState::Exited:
-                show(color::kMuted, reason == StopReason::TargetExited
-                                        ? filled<Text::ended_with_code>(
-                                              std::int64_t{status_.last_stop->code}).data()
-                                        : filled<Text::ended>(message.data()).data());
+                if (reason == StopReason::TargetExited) {
+                    show(color::kMuted, filled<Text::ended_with_code>(
+                                            std::int64_t{status_.last_stop->code}).data());
+                } else {
+                    OutsideText::ready(filled<Text::ended>(message_).data(), fonts_)
+                        .item(color::kMuted);
+                }
                 break;
         }
     }
@@ -1123,7 +1147,15 @@ void AppUi::draw_machine_bits() {
         const ByteField* field = field_of(instruction, index);
         const ImU32 field_color = field != nullptr ? field->text_color : color::kText;
         if (field != nullptr && (field != previous || column == 0)) {
-            text_at(at, field_color, field->name);
+            int cells = 1;  // a long name may cover all bytes of its field in this line
+            while (column + cells < columns && i + cells < instruction.length &&
+                   field_of(instruction, index + static_cast<std::size_t>(cells)) == field) {
+                ++cells;
+            }
+            const float right = at.x + static_cast<float>(cells) * cell.x;
+            ImGui::PushClipRect(at, {right, at.y + small_line}, true);
+            text_at(at, field_color, tr(field->name));
+            ImGui::PopClipRect();
         }
         previous = field;
         ImGui::PushFont(nullptr, base_size * kMagnifiedSize);

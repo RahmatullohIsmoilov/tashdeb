@@ -49,17 +49,17 @@ inline constexpr std::array<FlagName, 6> kFlags = {{{"CF", rflags_bit::CF},
                                                     {"OF", rflags_bit::OF}}};
 
 struct ByteField {
-    const char* name;
+    Text name;
     ByteRange DecodedInstruction::* range;
     ImU32 text_color;
 };
 inline constexpr std::array<ByteField, 6> kFields = {
-    {{"Prefix", &DecodedInstruction::prefixes, rgb(0xA78BFA)},
-     {"Opcode", &DecodedInstruction::opcode, color::kCyan},
-     {"ModR/M", &DecodedInstruction::modrm, color::kGreen},
-     {"SIB", &DecodedInstruction::sib, rgb(0xF472B6)},
-     {"Disp", &DecodedInstruction::displacement, rgb(0x60A5FA)},
-     {"Immediate", &DecodedInstruction::immediate, rgb(0xFDE68A)}}};
+    {{Text::field_prefix, &DecodedInstruction::prefixes, rgb(0xA78BFA)},
+     {Text::field_opcode, &DecodedInstruction::opcode, color::kCyan},
+     {Text::field_modrm, &DecodedInstruction::modrm, color::kGreen},
+     {Text::field_sib, &DecodedInstruction::sib, rgb(0xF472B6)},
+     {Text::field_displacement, &DecodedInstruction::displacement, rgb(0x60A5FA)},
+     {Text::field_immediate, &DecodedInstruction::immediate, rgb(0xFDE68A)}}};
 
 inline const ByteField* field_of(const DecodedInstruction& instruction, std::size_t byte) {
     for (const ByteField& field : kFields) {

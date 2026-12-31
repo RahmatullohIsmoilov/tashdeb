@@ -67,7 +67,7 @@ stopped_in_library = Stopped in library code. F10 runs back to the program.
 trigger_matched = Trigger matched: {condition}
 rewound = Rewound: after step {step} of {total}
 ended_with_code = The program ended with exit code {code}
-# The reason comes from the operating system or the debugger, and is not translated.
+# {reason} is one of the messages at the end of this file.
 ended = The program ended: {reason}
 steps = Steps {count}
 requested = Requested {speed} steps/s
@@ -80,8 +80,19 @@ instruction_panel = Instruction & Machine Bits
 canvas_panel = Bit Flow
 register_panel = Registers
 memory_panel = Memory Bus
+# In the menu of the small triangle next to the titles.
+hide_tab_bar = Hide tab bar
+# The tooltip of that triangle.
+move_panels_tip = Drag to move these panels
 
 # ---- Panel "Instruction & Machine Bits" ----
+# The parts of a machine instruction, over its bytes. Eight letters fit over one byte.
+field_prefix = Prefix
+field_opcode = Opcode
+field_modrm = ModR/M
+field_sib = SIB
+field_displacement = Disp
+field_immediate = Immediate
 recorded_steps = Recorded steps (the code around them was not read)
 loop_mark = (loop)
 no_program = No program is loaded
@@ -174,3 +185,43 @@ folders_and_programs = Folders and programs only
 # ---- Choice of the language ----
 language_button = Language
 language_note = Volunteers translate Tashdeb. To add a language, see the folder\n"languages" at github.com/RahmatullohIsmoilov/tashdeb
+
+# ---- Messages in the status line ----
+stopped_early = the program stopped before its entry point: {reason}
+cannot_run = cannot run {program}: {reason}
+no_such_file = there is no such file
+access_denied = access was denied
+not_a_program = it is not a program for this system
+needs_administrator = it needs administrator rights
+not_x86_64 = not a native x86_64 program
+cannot_start_process = cannot start a process: {reason}
+cannot_attach = cannot attach to the new process (see /proc/sys/kernel/yama/ptrace_scope): {reason}
+ended_before_start = the new process ended before the program started
+launch_cancelled = launch cancelled
+stopped_by_user = stopped by the user
+exited = the program ended with code {code}
+replaced_itself = the program replaced itself with another one
+no_target = no program is running
+no_such_thread = no such thread
+registers_unreadable = cannot read the registers of the program
+cannot_place_breakpoint = cannot place a breakpoint at this address
+cannot_remove_breakpoint = cannot remove the breakpoint
+# {what} is one of the errors below. Rare errors come from the operating system, in its language.
+crash_signal = {what} (signal {code}) at {address}
+crash = {what} (code {code}) at {address}
+access_violation = access violation
+page_not_loaded = page could not be loaded
+illegal_instruction = illegal instruction
+privileged_instruction = privileged instruction
+division_by_zero = integer division by zero
+integer_overflow = integer overflow
+stack_overflow = stack overflow
+int3 = int3 in the program
+unhandled_exception = unhandled C++ exception
+buffer_overrun = fail-fast or stack buffer overrun
+heap_corruption = heap corruption
+other_exception = exception
+segmentation_fault = segmentation fault
+bus_error = bus error
+arithmetic_error = arithmetic error
+aborted = aborted

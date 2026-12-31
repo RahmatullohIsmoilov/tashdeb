@@ -1111,12 +1111,6 @@ void test_language_files() {
         std::printf("  %.*s: %zu of %zu texts\n", static_cast<int>(file.code.size()),
                     file.code.data(), kTextCount - report.missing.size(), kTextCount);
     }
-    const std::vector<std::string> foreign = {"xx_YY", "xx"};
-    CHECK(best_language(foreign) == "en");
-    CHECK(best_language({}) == "en");
-    add_language("qq", "language = Test");
-    const std::vector<std::string> wanted = {"xx", "qq_ZZ", "en_US"};
-    CHECK(best_language(wanted) == "qq");
     CHECK(!use_language("none", nullptr));
     CHECK(current_language().code == "en");
 }
@@ -1207,6 +1201,99 @@ void test_broken_languages() {
         app.frame();
     }
     CHECK(app.worker.status().state == WorkerState::Stopped);
+}
+
+// A language in which every text is its own name with the values: "steps" is "[steps {count}]".
+// It shows which texts of the window do not come from the language files.
+std::string names_as_language() {
+    const std::string_view english =
+        std::ranges::find(embedded_languages(), "en", &LanguageFile::code)->content;
+    std::string content = "language = Names\n";
+    for (std::size_t at = 0; at < english.size();) {
+        const std::size_t end = std::min(english.find('\n', at), english.size());
+        const std::string_view line = english.substr(at, end - at);
+        at = end + 1;
+        const std::size_t equals = line.find(" = ");
+        if (line.starts_with("#") || line.starts_with("language =") || equals == line.npos) {
+            continue;
+        }
+        const std::string name(line.substr(0, equals));
+        content += name + " = [" + name;
+        for (std::size_t i = line.find('{'); i != line.npos; i = line.find('{', i + 1)) {
+            content += " " + std::string(line.substr(i, line.find('}', i) - i + 1));
+        }
+        content += "]\n";
+    }
+    return content;
+}
+
+// The debugger speaks English. Everything it says needs a text that can be translated.
+void test_translated_messages() {
+    const std::string names = names_as_language();
+    const LanguageReport report = check_language(names);
+    CHECK(report.problems.empty() && report.missing.empty());
+    add_language("qq", names);
+    REQUIRE(use_language("qq", nullptr));
+    const auto all_glyphs = [](unsigned int) { return true; };
+    const auto becomes = [&](const std::string& message, const std::string& wanted) {
+        const std::string result = translate_message(message, all_glyphs);
+        if (!CHECK(result == wanted)) {
+            std::printf("  %s: %s\n", message.c_str(), result.c_str());
+        }
+    };
+    becomes("", "");
+    becomes("no program is running", "[no_target]");
+    becomes("no program is running today", "no program is running today");
+    becomes("cannot run /a: b/c: there is no such file", "[cannot_run /a: b/c [no_such_file]]");
+    becomes("cannot run /a: Some reason (error 5)", "[cannot_run /a Some reason (error 5)]");
+    becomes("access violation (code 0xc0000005) at 0x8", "[crash [access_violation] 0xc0000005 0x8]");
+    becomes("the program stopped before its entry point: the program ended with code 3",
+          "[stopped_early [exited 3]]");
+    becomes("\x1B[2J\xFF", "?[2J?");
+    std::string deep;
+    for (int i = 0; i < 50; ++i) {
+        deep += "the program stopped before its entry point: ";
+    }
+    CHECK(translate_message(deep, all_glyphs).starts_with("[stopped_early [stopped_early "));
+
+    // What the debugger of this system really says.
+    Interface app;
+    app.ui.set_language("qq");
+    app.frame();
+    const auto says = [&](const std::string& wanted) {
+        const std::string message = app.worker.status().message.data();
+        const std::string result = translate_message(message, all_glyphs);
+        if (!CHECK(!message.empty() && result.starts_with(wanted))) {
+            std::printf("  %s: %s\n", message.c_str(), result.c_str());
+        }
+    };
+    const ProgramFolder folder;
+    const std::string text_file = folder.text + "/text.exe";
+    std::ofstream(text_file) << "no program";
+    std::filesystem::permissions(text_file, std::filesystem::perms::owner_all);
+    CHECK(!app.launch(folder.text + "/missing.exe"));
+    says("[cannot_run " + folder.text + "/missing.exe [no_such_file]]");
+    CHECK(!app.launch(text_file));
+    says("[cannot_run " + text_file + " [not_a_program]]");
+    CHECK(!app.launch(folder.text));
+    says("[cannot_run " + folder.text + " [access_denied]]");
+    REQUIRE(app.launch(g_edge, {"crash"}));
+    app.worker.run_burst(0);
+    REQUIRE(app.settle());
+#ifdef _WIN32
+    says("[crash [access_violation] ");
+#else
+    says("[crash_signal [segmentation_fault] ");
+#endif
+    app.worker.stop();
+    REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
+    says("[stopped_by_user]");
+
+    // So do the two texts of Dear ImGui, in the menu of the panels.
+    CHECK(std::string(ImGui::LocalizeGetMsg(ImGuiLocKey_DockingHideTabBar)) ==
+          "[hide_tab_bar]###hide_tab_bar");
+    CHECK(std::string(ImGui::LocalizeGetMsg(ImGuiLocKey_DockingDragToUndockOrMoveNode)) ==
+          "[move_panels_tip]");
 }
 
 void test_choose_language() {
@@ -1351,6 +1438,7 @@ constexpr TestCase kTests[] = {
     {"language_files", test_language_files},
     {"fill_text", test_fill_text},
     {"broken_languages", test_broken_languages},
+    {"translated_messages", test_translated_messages},
     {"choose_language", test_choose_language},
     {"right_to_left_language", test_right_to_left_language},
     {"scales_and_sizes", test_scales_and_sizes},

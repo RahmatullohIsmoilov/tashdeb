@@ -122,22 +122,12 @@ void save_language(const std::string& code) {
     }
 }
 
-// The one the user picked before, or else the first one of the system that there is.
+// The one the user picked before, or else English.
 std::string first_language() {
-    if (const auto saved = read_file(language_setting())) {
-        const auto& known = languages();
-        if (std::ranges::find(known, *saved, &Language::code) != known.end()) {
-            return *saved;
-        }
-    }
-    std::vector<std::string> preferred;
-    const std::unique_ptr<SDL_Locale, SdlFree> locales(SDL_GetPreferredLocales());
-    for (const SDL_Locale* locale = locales.get(); locale != nullptr && locale->language != nullptr;
-         ++locale) {
-        preferred.push_back(locale->language +
-                            (locale->country != nullptr ? "_" + std::string(locale->country) : ""));
-    }
-    return best_language(preferred);
+    const auto saved = read_file(language_setting());
+    const auto& known = languages();
+    return saved && std::ranges::find(known, *saved, &Language::code) != known.end() ? *saved
+                                                                                    : "en";
 }
 
 // Tells a translator what is wrong with the file and shows the rest of it.
@@ -479,7 +469,9 @@ int run(const Options& options) {
         if (worker.busy() || ui.is_animating() || ImGui::GetIO().WantTextInput) {
             last_change = SDL_GetTicks64();
         } else if (SDL_GetTicks64() - last_change > kIdleAfterMs) {
-            was_idle = true;
+            if (!std::exchange(was_idle, true)) {
+                release_unused_memory();
+            }
             if (SDL_WaitEventTimeout(nullptr, 500) == 0) {
                 continue;
             }

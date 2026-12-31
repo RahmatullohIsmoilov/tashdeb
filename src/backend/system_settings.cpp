@@ -6,6 +6,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__linux__)
+#include <malloc.h>
 #endif
 
 #include "backend/system_settings.hpp"
@@ -57,6 +59,15 @@ bool make_settings_folder() {
     std::error_code error;
     std::filesystem::create_directories(folder, error);
     return !folder.empty() && !error;
+}
+
+void release_unused_memory() {
+#ifdef _WIN32
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION request{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+    (void)::HeapSetInformation(nullptr, HeapOptimizeResources, &request, sizeof(request));
+#elif defined(__GLIBC__)
+    (void)::malloc_trim(0);
+#endif
 }
 
 }  // namespace tashdeb

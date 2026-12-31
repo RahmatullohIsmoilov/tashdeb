@@ -18,6 +18,19 @@ OutsideText::OutsideText(std::string_view text, FontFallback& fonts) {
     fonts.need({text_.data(), length_});
 }
 
+OutsideText OutsideText::ready(std::string_view text, FontFallback& fonts) {
+    OutsideText result;
+    result.length_ = std::min(text.size(), result.text_.size() - 1);
+    while (result.length_ > 0 && result.length_ < text.size() &&
+           (static_cast<unsigned char>(text[result.length_]) & 0xC0U) == 0x80) {
+        --result.length_;  // no part of a letter at the end
+    }
+    std::copy_n(text.data(), result.length_, result.text_.data());
+    result.text_[result.length_] = '\0';
+    fonts.need({result.text_.data(), result.length_});
+    return result;
+}
+
 template <typename DrawPiece>
 float OutsideText::for_each_piece(DrawPiece draw_piece) const {
     const char* const end = text_.data() + length_;

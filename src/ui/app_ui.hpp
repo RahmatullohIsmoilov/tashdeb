@@ -99,6 +99,7 @@ private:
 
     void refresh();
     void refresh_position();
+    void refresh_message();
     void choose_canvas_step();
     void refresh_listing();
     [[nodiscard]] bool keep_listing();
@@ -137,8 +138,11 @@ private:
     std::array<char, FileBrowser::kPathSize> path_{};
     FontFallback fonts_;
     FileBrowser browser_{fonts_};
-    std::string next_language_;  // to be used from the next frame on
+    std::string next_language_ = "en";  // to be used from the next frame on
     std::string picked_language_;
+    std::string message_;             // of the worker, in the chosen language
+    decltype(WorkerStatus::message) message_source_{};
+    bool is_message_old_ = false;     // the language or the fonts changed
     std::string args_path_;  // the arguments belong to this program only
     std::vector<std::string> args_;
 

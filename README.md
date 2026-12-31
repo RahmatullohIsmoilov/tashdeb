@@ -62,7 +62,7 @@ Everything after the path is passed to the program. You can also start Tashdeb a
 - **User Code Only** runs library functions such as `printf` at full speed and stops right behind the call. It is on by default. Switch it off to step through library code as well.
 - **Collapse Loop** runs to the end of a loop at full speed. It lights up on the jump back to the start of a loop and on `REP` instructions.
 - **Bit-Trigger** runs until a bit flips or has a value, a flag changes, or `RIP` reaches an address.
-- **Language** changes the language of the window. Tashdeb starts in the language of your system if it has a translation, and remembers what you pick. Only English is there so far. [Add yours](languages/README.md): it is one text file, and you do not need to know C++.
+- **Language** changes the language of the window. Tashdeb starts in English and remembers what you pick. Only English is there so far. [Add yours](languages/README.md): it is one text file, and you do not need to know C++.
 - Amber marks the bits that the last instruction changed.
 
 Tashdeb needs OpenGL 3.3. If a virtual machine does not offer it, start Tashdeb with `LIBGL_ALWAYS_SOFTWARE=1` in front of the command. If the text has the wrong size, add `--scale 1.5` before `--target`.

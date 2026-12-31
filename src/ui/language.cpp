@@ -17,6 +17,45 @@ constexpr std::array<std::string_view, kTextCount> kNames = {
     TASHDEB_TEXTS(TASHDEB_TEXT_STRING)
 #undef TASHDEB_TEXT_STRING
 };
+constexpr std::array kMessages = {
+    Text::stopped_early,
+    Text::cannot_run,
+    Text::no_such_file,
+    Text::access_denied,
+    Text::not_a_program,
+    Text::needs_administrator,
+    Text::not_x86_64,
+    Text::cannot_start_process,
+    Text::cannot_attach,
+    Text::ended_before_start,
+    Text::launch_cancelled,
+    Text::stopped_by_user,
+    Text::exited,
+    Text::replaced_itself,
+    Text::no_target,
+    Text::no_such_thread,
+    Text::registers_unreadable,
+    Text::cannot_place_breakpoint,
+    Text::cannot_remove_breakpoint,
+    Text::crash_signal,
+    Text::crash,
+    Text::access_violation,
+    Text::page_not_loaded,
+    Text::illegal_instruction,
+    Text::privileged_instruction,
+    Text::division_by_zero,
+    Text::integer_overflow,
+    Text::stack_overflow,
+    Text::int3,
+    Text::unhandled_exception,
+    Text::buffer_overrun,
+    Text::heap_corruption,
+    Text::other_exception,
+    Text::segmentation_fault,
+    Text::bus_error,
+    Text::arithmetic_error,
+    Text::aborted,
+};
 constexpr std::string_view kNameOfLanguage = "language";
 constexpr std::size_t kMaxFileSize = 256 * 1024;
 constexpr std::size_t kMaxNameSize = 60;
@@ -141,6 +180,20 @@ std::string load_text(std::string_view text, const ValueNames* names, ValueNames
         }
     }
     return {};
+}
+
+// Calls text(part) for the words and value(index) for the places of values.
+template <typename OnText, typename OnValue>
+void split(std::string_view pattern, OnText on_text, OnValue on_value) {
+    while (!pattern.empty()) {
+        const std::size_t mark = std::min(pattern.find(kValueMark), pattern.size());
+        on_text(pattern.substr(0, mark));
+        pattern.remove_prefix(mark);
+        if (pattern.size() > kValueMark.size()) {
+            on_value(static_cast<std::size_t>(pattern[kValueMark.size()] - kFirstValue));
+            pattern.remove_prefix(kValueMark.size() + 1);
+        }
+    }
 }
 
 class Catalog {
@@ -300,6 +353,28 @@ public:
     }
     [[nodiscard]] const LoadedLanguage& loaded() const { return loaded_; }
 
+    // Takes a message apart with the English texts and puts it together in this language.
+    // A value can be a message as well, such as the reason why a program did not start.
+    [[nodiscard]] std::string translate(std::string_view message, bool (*has_glyph)(unsigned int),
+                                        int depth = 0) const {
+        std::array<std::string_view, kMaxValues> values;
+        for (const Text text : kMessages) {
+            const auto index = static_cast<std::size_t>(text);
+            if (depth > 2 || !take_apart(message, english_[index], values)) {
+                continue;
+            }
+            std::string result;
+            split(
+                loaded_.storage.data() + loaded_.texts[index].begin,
+                [&](std::string_view part) { result += part; },
+                [&](std::size_t value) { result += translate(values[value], has_glyph, depth + 1); });
+            return result;
+        }
+        std::array<char, 1024> safe;
+        const std::size_t length = safe_text(message, safe);
+        return ordered({safe.data(), length}, false, has_glyph);
+    }
+
 private:
     [[nodiscard]] const std::string& content_of(const Language& language) const {
         return contents_[static_cast<std::size_t>(&language - languages_.data())];
@@ -308,7 +383,7 @@ private:
     static std::string ordered(std::string_view text, bool right_to_left,
                                bool (*has_glyph)(unsigned int)) {
         std::string result;
-        std::array<char, kMaxTextSize * 2> line;
+        std::array<char, 1536> line;  // for 1024 bytes, more than any text has
         for (;;) {
             const std::size_t end = std::min(text.find('\n'), text.size());
             result.append(line.data(),
@@ -318,6 +393,41 @@ private:
             }
             result += '\n';
             text.remove_prefix(end + 1);
+        }
+    }
+
+    // True if the message is this English text. Finds the values that were put into it.
+    static bool take_apart(std::string_view message, std::string_view pattern,
+                           std::array<std::string_view, kMaxValues>& values) {
+        std::size_t mark = pattern.rfind(kValueMark);
+        if (mark == std::string_view::npos) {
+            return message == pattern;
+        }
+        const std::string_view ending = pattern.substr(mark + kValueMark.size() + 1);
+        if (!message.ends_with(ending)) {
+            return false;
+        }
+        message.remove_suffix(ending.size());
+        // From the end, because the path in front can hold anything, even ": ".
+        for (;;) {
+            std::string_view& value =
+                values[static_cast<std::size_t>(pattern[mark + kValueMark.size()] - kFirstValue)];
+            pattern = pattern.substr(0, mark);
+            mark = pattern.rfind(kValueMark);
+            if (mark == std::string_view::npos) {
+                if (!message.starts_with(pattern)) {
+                    return false;
+                }
+                value = message.substr(pattern.size());
+                return true;
+            }
+            const std::string_view words = pattern.substr(mark + kValueMark.size() + 1);
+            const std::size_t at = message.rfind(words);
+            if (at == std::string_view::npos) {
+                return false;
+            }
+            value = message.substr(at + words.size());
+            message = message.substr(0, at);
         }
     }
 
@@ -392,20 +502,6 @@ private:
     bool is_full_ = false;
 };
 
-// Calls text(part) for the words and value(index) for the places of values.
-template <typename OnText, typename OnValue>
-void split(std::string_view pattern, OnText on_text, OnValue on_value) {
-    while (!pattern.empty()) {
-        const std::size_t mark = std::min(pattern.find(kValueMark), pattern.size());
-        on_text(pattern.substr(0, mark));
-        pattern.remove_prefix(mark);
-        if (pattern.size() > kValueMark.size()) {
-            on_value(static_cast<std::size_t>(pattern[kValueMark.size()] - kFirstValue));
-            pattern.remove_prefix(kValueMark.size() + 1);
-        }
-    }
-}
-
 }  // namespace
 
 const std::vector<Language>& languages() { return catalog().all(); }
@@ -428,19 +524,8 @@ bool use_language(std::string_view code, bool (*has_glyph)(unsigned int)) {
     return catalog().use(code, has_glyph);
 }
 
-std::string best_language(std::span<const std::string> preferred) {
-    const auto has = [](std::string_view code) {
-        return std::ranges::find(languages(), code, &Language::code) != languages().end();
-    };
-    for (const std::string& code : preferred) {
-        if (has(code)) {
-            return code;
-        }
-        if (const std::string short_code = code.substr(0, code.find('_')); has(short_code)) {
-            return short_code;
-        }
-    }
-    return "en";
+std::string translate_message(std::string_view message, bool (*has_glyph)(unsigned int)) {
+    return catalog().translate(message, has_glyph);
 }
 
 const char* tr(Text text) {

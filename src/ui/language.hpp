@@ -64,14 +64,17 @@ void add_language(std::string code, std::string content);
 // False if there is no such language; the current one stays then. `has_glyph` is the one
 // of order_text(), so the font has to be loaded before.
 bool use_language(std::string_view code, bool (*has_glyph)(unsigned int code));
-// The first of the user's languages, such as "pt_BR", "uz", that Tashdeb has. Else "en".
-[[nodiscard]] std::string best_language(std::span<const std::string> preferred);
-
 // A text without values.
 [[nodiscard]] const char* tr(Text text);
 // The same for a button or a window: an invisible end gives it an ID that is unique and
 // does not change with the language.
 [[nodiscard]] const char* tr_label(Text text);
+
+// Translates a message of the debugger, which is always one of the English texts at the end
+// of en.txt. What it does not know, such as an error text of the system, stays as it is.
+// The result is ready to draw, as from order_text().
+[[nodiscard]] std::string translate_message(std::string_view message,
+                                            bool (*has_glyph)(unsigned int code));
 
 // A value that is inserted into a text.
 class TextValue {

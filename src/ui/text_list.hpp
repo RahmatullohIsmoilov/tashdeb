@@ -64,6 +64,14 @@
     X(canvas_panel, 0) \
     X(register_panel, 0) \
     X(memory_panel, 0) \
+    X(hide_tab_bar, 0) \
+    X(move_panels_tip, 0) \
+    X(field_prefix, 0) \
+    X(field_opcode, 0) \
+    X(field_modrm, 0) \
+    X(field_sib, 0) \
+    X(field_displacement, 0) \
+    X(field_immediate, 0) \
     X(recorded_steps, 0) \
     X(loop_mark, 0) \
     X(no_program, 0) \
@@ -143,4 +151,41 @@
     X(too_many_entries, 0) \
     X(folders_and_programs, 0) \
     X(language_button, 0) \
-    X(language_note, 0)
+    X(language_note, 0) \
+    X(stopped_early, 1) \
+    X(cannot_run, 2) \
+    X(no_such_file, 0) \
+    X(access_denied, 0) \
+    X(not_a_program, 0) \
+    X(needs_administrator, 0) \
+    X(not_x86_64, 0) \
+    X(cannot_start_process, 1) \
+    X(cannot_attach, 1) \
+    X(ended_before_start, 0) \
+    X(launch_cancelled, 0) \
+    X(stopped_by_user, 0) \
+    X(exited, 1) \
+    X(replaced_itself, 0) \
+    X(no_target, 0) \
+    X(no_such_thread, 0) \
+    X(registers_unreadable, 0) \
+    X(cannot_place_breakpoint, 0) \
+    X(cannot_remove_breakpoint, 0) \
+    X(crash_signal, 3) \
+    X(crash, 3) \
+    X(access_violation, 0) \
+    X(page_not_loaded, 0) \
+    X(illegal_instruction, 0) \
+    X(privileged_instruction, 0) \
+    X(division_by_zero, 0) \
+    X(integer_overflow, 0) \
+    X(stack_overflow, 0) \
+    X(int3, 0) \
+    X(unhandled_exception, 0) \
+    X(buffer_overrun, 0) \
+    X(heap_corruption, 0) \
+    X(other_exception, 0) \
+    X(segmentation_fault, 0) \
+    X(bus_error, 0) \
+    X(arithmetic_error, 0) \
+    X(aborted, 0)
