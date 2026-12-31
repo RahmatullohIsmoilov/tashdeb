@@ -5,6 +5,7 @@
 #include "core/cpu_state.hpp"
 #include "core/decoder.hpp"
 #include "core/trace_timeline.hpp"
+#include "ui/bit_canvas.hpp"
 
 #include <array>
 #include <cstddef>
@@ -54,6 +55,9 @@ public:
     [[nodiscard]] const std::optional<DecodedInstruction>& instruction() const noexcept {
         return instruction_;
     }
+    [[nodiscard]] const BitCanvas& canvas() const noexcept { return canvas_; }
+    // True while the picture changes by itself, although the target stands still.
+    [[nodiscard]] bool is_animating() const noexcept { return canvas_.is_animating(); }
 
 private:
     struct ListingRow {
@@ -98,10 +102,13 @@ private:
     void draw_listing(float height);
     void draw_machine_bits();
     void draw_operand_notes() const;
+    void draw_canvas_panel();
     void draw_register_panel();
     void draw_memory_panel();
 
     [[nodiscard]] bool is_live_and_stopped() const noexcept;
+    [[nodiscard]] bool can_run_until_match() const noexcept;
+    [[nodiscard]] BitCanvas::Frame canvas_frame() const noexcept;
 
     DebugWorker& worker_;
     const TraceTimeline& timeline_;
@@ -116,6 +123,7 @@ private:
     float burst_hz_ = 1000.0F;
     bool is_playing_ = false;     // the worker runs because of toggle_play()
     bool awaits_trigger_ = false;
+    bool shows_match_ = false;    // the trigger fired and its step was not drawn yet
     BitTriggerRule rule_{TriggerType::BitFlips, RegisterId::RAX, 0, 0};  // being edited
     BitTriggerRule active_rule_{};  // of the last trigger run
     bool memory_shows_operand_ = false;
@@ -129,6 +137,7 @@ private:
     StepSnapshot shown_;                    // prev_regs is the shown state
     std::optional<StepSnapshot> before_;    // the step that led to it
     std::optional<DecodedInstruction> instruction_;
+    BitCanvas canvas_;
     Listing listing_;
     ByteChanges stack_changes_;
     ByteChanges operand_changes_;

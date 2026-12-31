@@ -3,6 +3,8 @@
 #include "core/cpu_state.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -11,6 +13,24 @@
 #include <vector>
 
 namespace tashdeb {
+
+// How often every register bit changed since the last clear(). A run at full speed
+// counts as one step, because only its two ends are known.
+struct FlipCounts {
+    std::array<std::array<std::uint64_t, 64>, kTrackedRegisterCount> flips{};  // [reg][bit]
+    std::uint64_t steps = 0;
+    std::uint64_t clears = 0;  // tells a reader that the counts started again
+
+    void add(const StepSnapshot& step) noexcept {
+        ++steps;
+        for (std::size_t reg = 0; reg < kTrackedRegisterCount; ++reg) {
+            std::uint64_t flipped = step.flipped_bits(static_cast<RegisterId>(reg));
+            for (; flipped != 0; flipped &= flipped - 1) {
+                ++flips[reg][static_cast<std::size_t>(std::countr_zero(flipped))];
+            }
+        }
+    }
+};
 
 // The most recent steps, oldest first. The worker pushes and the UI reads; all
 // memory is allocated once in the constructor.
@@ -25,19 +45,29 @@ public:
         const std::scoped_lock lock(mutex_);
         ring_[static_cast<std::size_t>(total_ % ring_.size())] = step;
         ++total_;
+        counts_.add(step);
     }
 
-    // Rewrites the newest entry, for a REP instruction that goes on.
-    void replace_latest(const StepSnapshot& step) {
+    // Rewrites the newest entry, for a REP instruction that goes on. iteration is the
+    // step that was merged into it.
+    void replace_latest(const StepSnapshot& entry, const StepSnapshot& iteration) {
         const std::scoped_lock lock(mutex_);
         if (total_ > 0) {
-            ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())] = step;
+            ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())] = entry;
+            counts_.add(iteration);
         }
     }
 
     void clear() {
         const std::scoped_lock lock(mutex_);
         total_ = 0;
+        counts_ = {.clears = counts_.clears + 1};
+    }
+
+    // Allocates nothing. The copy is about 9 KB, so once per frame costs next to nothing.
+    void copy_flip_counts(FlipCounts& out) const {
+        const std::scoped_lock lock(mutex_);
+        out = counts_;
     }
 
     [[nodiscard]] std::size_t capacity() const noexcept { return ring_.size(); }
@@ -89,6 +119,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<StepSnapshot> ring_;
     std::uint64_t total_ = 0;
+    FlipCounts counts_;
 };
 
 }  // namespace tashdeb

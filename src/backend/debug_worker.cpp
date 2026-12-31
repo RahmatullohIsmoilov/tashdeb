@@ -246,7 +246,7 @@ bool DebugWorker::step(IDebugBackend& backend, StepSnapshot& snapshot) {
 void DebugWorker::record_merged(const StepSnapshot& snapshot, StepSnapshot& entry) {
     if (continues_rep(entry, snapshot)) {
         merge_rep(entry, snapshot);
-        timeline_.replace_latest(entry);
+        timeline_.replace_latest(entry, snapshot);
     } else {
         entry = snapshot;
         timeline_.push(entry);
