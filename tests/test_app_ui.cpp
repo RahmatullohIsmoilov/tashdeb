@@ -5,6 +5,7 @@
 #include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/draw_util.hpp"
 #include "ui/language.hpp"
 #include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
@@ -111,6 +112,34 @@ struct Interface {
                 texture->SetStatus(ImTextureStatus_OK);
             }
         }
+    }
+    // Draws a frame and returns the texts in it. Not the ones that Tashdeb draws itself:
+    // names from outside and the bits.
+    std::string visible_text() {
+        ui.prepare_frame();
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        ui.draw();
+        std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        return text;
+    }
+    bool shows(std::string_view text) { return visible_text().find(text) != std::string::npos; }
+    // The middle of a button in the rows at the top, found with the mouse.
+    std::optional<ImVec2> find_button(Text label) {
+        const ImGuiID id = ImGui::FindWindowByName("Ribbon")->GetID(tr_label(label));
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        for (float y = 20; y < 130; y += 16) {
+            for (float x = 10; x < size.x; x += 12) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                frame();
+                if (ImGui::GetCurrentContext()->HoveredId == id) {
+                    return ImVec2{x, y};
+                }
+            }
+        }
+        return std::nullopt;
     }
     bool frames_until(const std::function<bool()>& done) {
         const auto deadline = std::chrono::steady_clock::now() + 20s;
@@ -1020,12 +1049,38 @@ void test_path_check() {
     for (const char* name : {"notes.txt", "script.sh", "short", "nothing"}) {
         CHECK(find_path_kind(in_folder(name)) == PathKind::OtherFile);
     }
+    std::filesystem::copy_file(g_edge, folder.root / "cut");
+    std::filesystem::resize_file(folder.root / "cut",
+                                 std::filesystem::file_size(g_edge) / 2);
+    CHECK(find_path_kind(in_folder("cut")) == PathKind::Damaged);
 #ifdef _WIN32
     CHECK(find_path_kind("\xFF\xFE") == PathKind::Missing);
-    CHECK(find_path_kind("\\\\server\\share\\a.exe") == PathKind::Unknown);
+    // Every one of these stays on this computer.
+    for (const char* path : {"\\\\", "\\\\no-such-server", "//no-such-server/",
+                             "\\\\localhost\\no-such-share\\a.exe"}) {
+        CHECK(is_network_path(path));
+        const PathKind kind = find_path_kind(path);
+        CHECK(kind == PathKind::Missing || kind == PathKind::Unreachable);
+    }
+    const std::string network_folder = "\\\\?\\" + folder.text + "\\";
+    CHECK(is_network_path(network_folder));
+    CHECK(find_path_kind(network_folder + "Alpha.exe") == PathKind::Program);
+    CHECK(!is_network_path(folder.text));
 #else
+    CHECK(!is_network_path("//home"));
+    // Permission is a matter for the launch.
     std::filesystem::permissions(folder.root / "b##1.exe", std::filesystem::perms::owner_read);
-    CHECK(find_path_kind(in_folder("b##1.exe")) == PathKind::Denied);
+    CHECK(find_path_kind(in_folder("b##1.exe")) == PathKind::Program);
+    std::string content;
+    {
+        std::ifstream file(g_edge, std::ios::binary);
+        content.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    const std::size_t loader = content.find("/lib64/ld-");
+    REQUIRE(loader != std::string::npos);
+    content[loader + 1] = 'X';
+    std::ofstream(folder.root / "no loader", std::ios::binary) << content;
+    CHECK(find_path_kind(in_folder("no loader")) == PathKind::NoLoader);
 #endif
 
     Interface app;
@@ -1059,6 +1114,30 @@ void test_path_check() {
     }
     CHECK(t_allocations == before);
 
+#ifdef _WIN32
+    // Nobody contacts a server while its name is being typed, only after that.
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_A);
+    type(network_folder + "Alpha.exe");
+    const auto typed = std::chrono::steady_clock::now();
+    REQUIRE(app.frames_until([&] { return std::chrono::steady_clock::now() - typed > 1500ms; }));
+    CHECK(app.ui.path() == network_folder + "Alpha.exe");
+    CHECK(!known());
+    const ImVec2 outside{browse.x / 2, ImGui::GetIO().DisplaySize.y - 20};
+    app.click(outside);
+    REQUIRE(app.frames_until(known));
+    CHECK(app.ui.path_kind() == PathKind::Program);
+    app.click({browse.x / 2, browse.y});
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_A);
+    type("\\\\localhost\\no-such-share\\a.exe");
+    app.click(outside);
+    REQUIRE(app.frames_until(known));
+    CHECK(app.ui.path_kind() == PathKind::Missing || app.ui.path_kind() == PathKind::Unreachable);
+    app.click({browse.x / 2, browse.y});
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_A);
+    type(in_folder("Alpha.exe"));
+    REQUIRE(app.frames_until(known));
+#endif
+
     // Built again after the message: the answer changes without a key.
     type("2");
     REQUIRE(app.frames_until(known));
@@ -1070,8 +1149,278 @@ void test_path_check() {
     REQUIRE(app.settle());
     CHECK(app.worker.status().state == WorkerState::Stopped);
     CHECK(!known() && !app.ui.is_animating());
+    // The path of the next program is checked while this one is still there.
+    app.click({browse.x / 2, browse.y});
+    type("x");
+    REQUIRE(app.frames_until(known));
+    CHECK(app.ui.path_kind() == PathKind::Missing);
+    CHECK(app.worker.status().state == WorkerState::Stopped);
+    app.press(ImGuiKey_Backspace);
     app.ui.stop();  // Windows cannot delete the file of a running program
     REQUIRE(app.settle());
+}
+
+// A language in which every text is its own name with the values: "steps" is "[steps {count}]".
+// It shows which texts of the window do not come from the language files.
+std::string names_as_language() {
+    const std::string_view english =
+        std::ranges::find(embedded_languages(), "en", &LanguageFile::code)->content;
+    std::string content = "language = Names\n";
+    for (std::size_t at = 0; at < english.size();) {
+        const std::size_t end = std::min(english.find('\n', at), english.size());
+        const std::string_view line = english.substr(at, end - at);
+        at = end + 1;
+        const std::size_t equals = line.find(" = ");
+        if (line.starts_with("#") || line.starts_with("language =") || equals == line.npos) {
+            continue;
+        }
+        const std::string name(line.substr(0, equals));
+        content += name + " = [" + name;
+        for (std::size_t i = line.find('{'); i != line.npos; i = line.find('{', i + 1)) {
+            content += " " + std::string(line.substr(i, line.find('}', i) - i + 1));
+        }
+        content += "]\n";
+    }
+    return content;
+}
+
+// Where a window draws something in this color.
+std::optional<ImRect> area_of(const ImGuiWindow& window, ImU32 color) {
+    std::optional<ImRect> area;
+    for (const ImDrawVert& vertex : window.DrawList->VtxBuffer) {
+        if (vertex.col == color) {
+            if (!area) {
+                area.emplace(vertex.pos, vertex.pos);
+            }
+            area->Add(vertex.pos);
+        }
+    }
+    return area;
+}
+
+const ImGuiWindow* entries_window() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && std::string_view(window->Name).find("/entries_") != std::string_view::npos) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+// What a person would do and read, from a mistyped path to the end of a program.
+void test_whole_session() {
+    const ProgramFolder folder;
+    Interface app;
+    ImGuiIO& io = ImGui::GetIO();
+    const FileBrowser& browser = app.ui.browser();
+    const ImGuiWindow& ribbon = *ImGui::FindWindowByName("Ribbon");
+    const auto type = [&](const std::string& text) {
+        io.AddInputCharactersUTF8(text.c_str());
+        app.frame();
+        app.frame();
+    };
+    const auto wait = [&] { return app.frames_until([&] { return !browser.is_loading(); }); };
+    const auto [browse, launch] = button_places();
+    const ImVec2 field{browse.x / 2, browse.y};
+    const auto enter_path = [&](const std::string& path) {
+        app.click(field);
+        app.press_with(ImGuiMod_Ctrl, ImGuiKey_A);
+        type(path);
+    };
+    CHECK(app.shows("Enter the path of a program and press Launch"));
+    std::ofstream(folder.root / "broken") << "x";
+    std::filesystem::copy_file(g_edge, folder.root / "cut");
+    std::filesystem::resize_file(folder.root / "cut", std::filesystem::file_size(g_edge) / 2);
+    for (const auto& [name, problem] :
+         {std::pair{"no such.exe", "There is no such file"},
+          {"zoo", "This is a folder. Add the name of a program"},
+          {"notes.txt", "This file is not an x86_64 program for this system"},
+          {"cut", "This program is damaged"}}) {
+        enter_path(join_path(folder.text, name));
+        CHECK(!app.shows(problem));  // still typing
+        CHECK(!area_of(ribbon, color::kAmber).has_value());
+        REQUIRE(app.frames_until([&] { return app.ui.path_kind().has_value(); }));
+        CHECK(app.shows(problem));
+        CHECK(area_of(ribbon, color::kAmber).has_value());
+        CHECK(!area_of(ribbon, color::kRed).has_value());
+    }
+    app.click(launch);  // anyway
+    REQUIRE(app.settle());
+    CHECK(area_of(ribbon, color::kRed).has_value());
+    CHECK(!app.shows("This program is damaged"));
+
+    // Choose a program with a double-click. The blue row is where the selection is.
+    enter_path(join_path(folder.text, kPrograms) + "/");
+    app.click(browse);
+    REQUIRE(wait());
+    REQUIRE(browser.listing().entries.size() == 2);
+    app.frame();
+    const ImGuiWindow* entries = entries_window();
+    REQUIRE(entries != nullptr);
+    constexpr ImU32 kBlue = IM_COL32(0x1D, 0x4E, 0xD8, 0xFF);
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const float top = entries->Pos.y + ImGui::GetStyle().WindowPadding.y;
+    const auto blue_row = [&] {
+        const auto area = area_of(*entries, kBlue);
+        return area ? static_cast<int>((area->GetCenter().y - top) / line) : -1;
+    };
+    CHECK(blue_row() == 0);
+    app.press(ImGuiKey_DownArrow);
+    CHECK(blue_row() == 1);
+    app.press(ImGuiKey_UpArrow);
+    CHECK(blue_row() == 0);
+    const ImVec2 program{entries->Pos.x + 100, top + line * 1.4F};
+    app.click(program);
+    app.click(program);
+    CHECK(!browser.is_open());
+    REQUIRE(app.frames_until([&] { return app.ui.path_kind().has_value(); }));
+    CHECK(app.shows("Press Launch to start the program"));
+    app.click(launch);
+    REQUIRE(app.settle());
+    CHECK(app.shows("Stopped"));
+
+    for (int i = 0; i < 16; ++i) {
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+    }
+    CHECK(app.shows("Steps 16"));
+    app.press(ImGuiKey_F9);
+    CHECK(app.shows("Rewound: after step 15 of 16"));
+    // Drag the slider from its right end to its left end.
+    const float slider = ImGui::GetStyle().WindowPadding.y + ImGui::GetFrameHeight() * 2.5F +
+                         ImGui::GetStyle().ItemSpacing.y * 2;
+    io.AddMousePosEvent(1380, slider);
+    app.frame();
+    io.AddMouseButtonEvent(0, true);
+    app.frame();
+    std::uint64_t before = 16;
+    for (const float x : {1000.0F, 500.0F, 100.0F}) {
+        io.AddMousePosEvent(x, slider);
+        app.frame();
+        app.frame();
+        const std::uint64_t rip = app.reg(RegisterId::RIP);
+        std::uint64_t position = 0;
+        while (position < before &&
+               !app.shows("Rewound: after step " + std::to_string(position) + " of 16")) {
+            ++position;
+        }
+        CHECK(position < before);
+        CHECK(rip == app.timeline.at(position)->prev_regs.rip);
+        before = position;
+    }
+    io.AddMouseButtonEvent(0, false);
+    app.frame();
+
+    const auto burst = app.find_button(Text::burst_heat);
+    REQUIRE(burst.has_value());
+    app.click(*burst);
+    CHECK(app.ui.mode() == SpeedMode::Burst);
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
+    CHECK(app.shows("The program ended with exit code 0"));
+    app.press(ImGuiKey_F9);
+    CHECK(app.shows("Rewound: after step"));
+
+    // The library calls run at full speed, until the end.
+    REQUIRE(app.launch(g_edge, {"library"}));
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
+    CHECK(app.shows("The program ended with exit code 0"));
+    app.press(ImGuiKey_F9);
+    CHECK(app.shows("Rewound: after step"));
+    CHECK(app.ui.instruction().has_value());
+}
+
+// With every text of a language in brackets, no text on the screen is without them.
+void test_all_texts_translated() {
+    add_language("qq", names_as_language());
+    Interface app;
+    CHECK(embedded_languages().size() == 1);  // the Language button offers English only
+    CHECK(app.shows("Bit Flow"));
+    app.ui.set_language("qq");
+    app.frame();
+    const auto check_screen = [&] {
+        std::string text = app.visible_text();
+        for (std::size_t end = text.find(']'); end != std::string::npos; end = text.find(']')) {
+            const std::size_t start = text.rfind('[', end);  // the inner ones first
+            if (!CHECK(start != std::string::npos)) {
+                return;
+            }
+            text.replace(start, end - start + 1, " ");
+        }
+        for (const LanguageFile& file : embedded_languages()) {
+            for (std::size_t at = 0; at < file.content.size();) {
+                const std::size_t end = std::min(file.content.find('\n', at), file.content.size());
+                const std::string_view line = file.content.substr(at, end - at);
+                at = end + 1;
+                const std::size_t equals = line.find(" = ");
+                if (line.starts_with("#") || equals == line.npos) {
+                    continue;
+                }
+                std::string_view english = line.substr(equals + 3);
+                english = english.substr(0, english.find('{'));
+                if (english.size() > 3 && !CHECK(text.find(english) == std::string::npos)) {
+                    std::printf("  not translated: %.*s\n", static_cast<int>(english.size()),
+                                english.data());
+                }
+            }
+        }
+    };
+    check_screen();
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    for (const bool is_burst : {false, true}) {
+        app.ui.set_mode(is_burst ? SpeedMode::Burst : SpeedMode::Microscope);
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+        check_screen();
+        app.press(ImGuiKey_F9);
+        check_screen();
+        app.press(ImGuiKey_F10);
+    }
+    app.click(button_places().first);
+    REQUIRE(app.frames_until([&] { return !app.ui.browser().is_loading(); }));
+    check_screen();
+    app.press(ImGuiKey_Escape);
+    app.ui.stop();
+    REQUIRE(app.settle());
+    check_screen();
+    app.ui.set_language("en");
+    app.frame();
+    CHECK(app.shows("Launch") && !app.shows("[launch]"));
+}
+
+// The answer about a file that is there already changes with the file, also while nothing
+// is drawn. A launch that fails leaves its message until then.
+void test_path_changes() {
+    const ProgramFolder folder;
+    const std::string program = join_path(folder.text, "next.exe");
+    const auto file = folder.root / "next.exe";
+    Interface app;
+    const auto becomes = [&](PathKind kind) {
+        return app.frames_until([&] { return app.ui.path_kind() == kind; });
+    };
+    const auto becomes_asleep = [&](PathKind kind) {
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (!app.ui.check_path()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        return app.ui.path_kind() == kind;
+    };
+    app.ui.launch(program);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::NoTarget);
+    REQUIRE(becomes(PathKind::Missing));
+    std::filesystem::copy_file(g_edge, file);
+    CHECK(becomes_asleep(PathKind::Program));
+    std::filesystem::resize_file(file, std::filesystem::file_size(file) / 2);
+    CHECK(becomes_asleep(PathKind::Damaged));
+    std::filesystem::remove(file);
+    CHECK(becomes(PathKind::Missing));
+    std::filesystem::create_directory(file);
+    CHECK(becomes(PathKind::Folder));
 }
 
 // The order on the screen. The expected texts come from the Unicode algorithm.
@@ -1436,30 +1785,6 @@ void test_broken_languages() {
     CHECK(app.worker.status().state == WorkerState::Stopped);
 }
 
-// A language in which every text is its own name with the values: "steps" is "[steps {count}]".
-// It shows which texts of the window do not come from the language files.
-std::string names_as_language() {
-    const std::string_view english =
-        std::ranges::find(embedded_languages(), "en", &LanguageFile::code)->content;
-    std::string content = "language = Names\n";
-    for (std::size_t at = 0; at < english.size();) {
-        const std::size_t end = std::min(english.find('\n', at), english.size());
-        const std::string_view line = english.substr(at, end - at);
-        at = end + 1;
-        const std::size_t equals = line.find(" = ");
-        if (line.starts_with("#") || line.starts_with("language =") || equals == line.npos) {
-            continue;
-        }
-        const std::string name(line.substr(0, equals));
-        content += name + " = [" + name;
-        for (std::size_t i = line.find('{'); i != line.npos; i = line.find('{', i + 1)) {
-            content += " " + std::string(line.substr(i, line.find('}', i) - i + 1));
-        }
-        content += "]\n";
-    }
-    return content;
-}
-
 // The debugger speaks English. Everything it says needs a text that can be translated.
 void test_translated_messages() {
     const std::string names = names_as_language();
@@ -1482,6 +1807,16 @@ void test_translated_messages() {
     becomes("access violation (code 0xc0000005) at 0x8", "[crash [access_violation] 0xc0000005 0x8]");
     becomes("the program stopped before its entry point: the program ended with code 3",
           "[stopped_early [exited 3]]");
+    for (const auto& [reason, name] :
+         {std::pair{"it is a folder", "is_a_folder"},
+          {"another program is using it", "in_use"},
+          {"the network path cannot be reached", "network_unreachable"},
+          {"a file that it needs to start is missing", "loader_missing"},
+          {"a library that it needs is missing or does not fit", "library_missing"},
+          {"a library that it needs did not start", "library_failed"}}) {
+        becomes(std::string("cannot run /a: ") + reason,
+                std::string("[cannot_run /a [") + name + "]]");
+    }
     becomes("\x1B[2J\xFF", "?[2J?");
     std::string deep;
     for (int i = 0; i < 50; ++i) {
@@ -1509,7 +1844,7 @@ void test_translated_messages() {
     CHECK(!app.launch(text_file));
     says("[cannot_run " + text_file + " [not_a_program]]");
     CHECK(!app.launch(folder.text));
-    says("[cannot_run " + folder.text + " [access_denied]]");
+    says("[cannot_run " + folder.text + " [is_a_folder]]");
     REQUIRE(app.launch(g_edge, {"crash"}));
     app.worker.run_burst(0);
     REQUIRE(app.settle());
@@ -1664,6 +1999,9 @@ constexpr TestCase kTests[] = {
     {"file_browser", test_file_browser},
     {"browser_keys", test_browser_keys},
     {"path_check", test_path_check},
+    {"path_changes", test_path_changes},
+    {"whole_session", test_whole_session},
+    {"all_texts_translated", test_all_texts_translated},
     {"other_alphabets", test_other_alphabets},
     {"text_order", test_text_order},
     {"safe_text", test_safe_text},

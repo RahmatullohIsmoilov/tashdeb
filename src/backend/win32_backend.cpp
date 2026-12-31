@@ -83,7 +83,15 @@ private:
     switch (error) {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
+        case ERROR_INVALID_DRIVE:
+        case ERROR_BAD_PATHNAME:
+        case ERROR_DIRECTORY:
         case ERROR_INVALID_NAME: return what + ": there is no such file";
+        case ERROR_BAD_NETPATH:
+        case ERROR_BAD_NET_NAME:
+        case ERROR_NETWORK_UNREACHABLE:
+        case ERROR_HOST_UNREACHABLE: return what + ": the network path cannot be reached";
+        case ERROR_SHARING_VIOLATION: return what + ": another program is using it";
         case ERROR_ACCESS_DENIED: return what + ": access was denied";
         case ERROR_BAD_EXE_FORMAT:
         case ERROR_EXE_MACHINE_TYPE_MISMATCH:
@@ -908,7 +916,11 @@ bool Win32Backend::start_process(const std::string& exe_path, const std::vector<
     const DWORD error = ::GetLastError();
     ::SetThreadErrorMode(error_mode, nullptr);
     if (is_started == FALSE) {
-        err = error_text("cannot run " + exe_path, error);
+        const DWORD attributes = ::GetFileAttributesW(path.c_str());
+        const bool is_folder = attributes != INVALID_FILE_ATTRIBUTES &&
+                               (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        err = is_folder ? "cannot run " + exe_path + ": it is a folder"
+                        : error_text("cannot run " + exe_path, error);
         return false;
     }
     const UniqueHandle thread(info.hThread);
@@ -975,8 +987,23 @@ bool Win32Backend::launch(const std::string& exe_path, const std::vector<std::st
         RunRequest to_entry;
         to_entry.break_addr = entry_;
         to_entry.thread_id = main_thread_;
-        ok = run_native(to_entry, err) == StopReason::BreakpointHit;
+        const StopReason reason = run_native(to_entry, err);
+        ok = reason == StopReason::BreakpointHit;
         if (!ok) {
+            if (reason == StopReason::TargetExited) {
+                switch (static_cast<DWORD>(last_stop_.code)) {
+                    case 0xC0000135:  // STATUS_DLL_NOT_FOUND
+                    case 0xC0000138:  // STATUS_ORDINAL_NOT_FOUND
+                    case 0xC0000139:  // STATUS_ENTRYPOINT_NOT_FOUND
+                    case 0xC000007B:  // STATUS_INVALID_IMAGE_FORMAT, of a library
+                        err = "a library that it needs is missing or does not fit";
+                        break;
+                    case 0xC0000142:  // STATUS_DLL_INIT_FAILED
+                        err = "a library that it needs did not start";
+                        break;
+                    default: break;
+                }
+            }
             err = "the program stopped before its entry point: " + err;
         }
     }

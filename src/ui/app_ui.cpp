@@ -1,7 +1,6 @@
 #include "ui/app_ui.hpp"
 
 #include "ui/draw_util.hpp"
-#include "ui/language.hpp"
 #include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
 #include "ui/text_order.hpp"
@@ -248,6 +247,7 @@ bool AppUi::can_collapse() const noexcept {
 void AppUi::launch(const std::string& path, std::vector<std::string> args) {
     std::snprintf(path_.data(), path_.size(), "%s", path.c_str());
     args_path_ = path;
+    is_message_outdated_ = false;
     args_ = std::move(args);
     fonts_.need(path);
     for (const std::string& arg : args_) {
@@ -695,6 +695,10 @@ void AppUi::draw_target_row() {
     bool wants_launch = ImGui::InputTextWithHint("##path", tr(Text::path_hint),
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+    is_path_edited_ = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivated() && path_state_ && path_state_->is_remote) {
+        path_state_.reset();  // leaving the field is how to ask again
+    }
     if (ImGui::IsItemEdited()) {
         fonts_.need(path_.data());
     }
@@ -926,58 +930,86 @@ void AppUi::draw_trigger_popup() {
 }
 
 // Looks at the path a moment after the last change, so that nobody is told about a mistake
-// in a path that is only half typed.
-void AppUi::check_path() {
+// in a path that is only half typed. Later it looks again from time to time, because the
+// file can be deleted or built again.
+bool AppUi::check_path() {
     using namespace std::chrono_literals;
+    const bool has_ended = status_.state == WorkerState::NoTarget ||
+                           status_.state == WorkerState::Exited;
+    if (path_[0] == '\0' || (!has_ended && args_path_ == path_.data())) {
+        checked_path_[0] = '\0';
+        path_state_.reset();
+        path_checker_.cancel();
+        return false;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (std::strcmp(path_.data(), checked_path_.data()) != 0) {
         checked_path_ = path_;
-        path_kind_.reset();
+        is_network_path_ = is_network_path(path_.data());
+        path_state_.reset();
         path_checker_.cancel();
-        next_path_check_ = now + (ImGui::GetIO().WantTextInput ? 500ms : 0ms);
+        next_path_check_ = now + (is_path_edited_ ? 500ms : 0ms);
     }
-    if (const auto kind = path_checker_.take()) {
-        path_kind_ = kind;
+    bool is_new = false;
+    if (const auto state = path_checker_.take()) {
+        is_new = !path_state_ || path_state_->kind != state->kind;
+        // What a launch said about the file before is not true any more.
+        is_message_outdated_ |= path_state_ && is_new;
+        path_state_ = state;
         next_path_check_ = now + 2s;
     }
-    // A program can appear while the path is there, for example when it is built again.
-    if (path_[0] != '\0' && path_kind_ != PathKind::Program && !path_checker_.is_checking() &&
-        now >= next_path_check_ && !path_checker_.request(path_.data())) {
-        next_path_check_ = now + 500ms;
+    // A server is asked once, and only after the name of it is complete.
+    const bool is_wanted = path_state_ ? !path_state_->is_remote
+                                       : !(is_network_path_ && is_path_edited_);
+    if (is_wanted && !path_checker_.is_checking() && now >= next_path_check_) {
+        path_check_start_ = now;
+        if (!path_checker_.request(path_.data())) {
+            next_path_check_ = now + 500ms;
+        }
     }
+    return is_new;
+}
+
+// What keeps the program at the path from starting, as far as that is known.
+std::optional<Text> AppUi::path_problem() const noexcept {
+    switch (path_state_ ? path_state_->kind : PathKind::Unknown) {
+        case PathKind::Unknown:
+        case PathKind::Program: break;
+        case PathKind::Missing: return Text::path_missing;
+        case PathKind::Folder: return Text::path_folder;
+        case PathKind::OtherFile: return Text::path_other_file;
+        case PathKind::Damaged: return Text::path_damaged;
+        case PathKind::NoLoader: return Text::path_no_loader;
+        case PathKind::Busy: return Text::path_busy;
+        case PathKind::Unreachable: return Text::path_unreachable;
+    }
+    return std::nullopt;
 }
 
 void AppUi::draw_path_state() const {
-    const auto show = [](ImU32 text_color, Text text) {
-        ImGui::PushStyleColor(ImGuiCol_Text, text_color);
-        ImGui::TextUnformatted(tr(text));
-        ImGui::PopStyleColor();
-    };
-    if (path_[0] == '\0' || !path_kind_) {
-        show(color::kMuted, Text::enter_path);
-        return;
+    using namespace std::chrono_literals;
+    const std::optional<Text> problem = path_problem();
+    Text text = Text::press_launch;
+    if (problem) {
+        text = *problem;
+    } else if (path_checker_.is_checking() && !path_state_ &&
+               std::chrono::steady_clock::now() - path_check_start_ > 300ms) {
+        text = Text::path_checking;
+    } else if (is_network_path_ && is_path_edited_ && !path_state_) {
+        text = Text::path_network;
+    } else if (!path_state_) {
+        text = Text::enter_path;
     }
-    switch (*path_kind_) {
-        case PathKind::Unknown:
-        case PathKind::Program: show(color::kMuted, Text::press_launch); break;
-        case PathKind::Missing: show(color::kAmber, Text::path_missing); break;
-        case PathKind::Folder: show(color::kAmber, Text::path_folder); break;
-        case PathKind::OtherFile: show(color::kAmber, Text::path_other_file); break;
-        case PathKind::Denied: show(color::kAmber, Text::path_denied); break;
-    }
+    ImGui::PushStyleColor(ImGuiCol_Text, problem ? color::kAmber : color::kMuted);
+    ImGui::TextUnformatted(tr(text));
+    ImGui::PopStyleColor();
 }
 
 void AppUi::draw_status_row() {
     const bool is_same_path = args_path_ == path_.data();
-    const bool has_ended = status_.state == WorkerState::NoTarget ||
-                           status_.state == WorkerState::Exited;
-    if (has_ended) {
-        check_path();
-    } else {
-        checked_path_[0] = '\0';  // look again after this program
-        path_kind_.reset();
-        path_checker_.cancel();
-    }
+    (void)check_path();
+    // While the line speaks about another program or a rewound step, a problem comes after it.
+    bool shows_path = false;
     const bool has_message = !message_.empty();
     const StopReason reason = status_.last_stop ? status_.last_stop->reason : StopReason::Paused;
     const auto show = [](ImU32 text_color, const char* text) {
@@ -990,7 +1022,8 @@ void AppUi::draw_status_row() {
     } else {
         switch (status_.state) {
             case WorkerState::NoTarget:
-                if (has_message && is_same_path && path_[0] != '\0') {
+                shows_path = true;
+                if (has_message && !is_message_outdated_ && is_same_path && path_[0] != '\0') {
                     // Why this program did not start. It can hold its path.
                     OutsideText::ready(message_, fonts_).item(color::kRed);
                 } else {
@@ -1022,6 +1055,7 @@ void AppUi::draw_status_row() {
                 break;
             case WorkerState::Exited:
                 if (!is_same_path && path_[0] != '\0') {
+                    shows_path = true;
                     draw_path_state();  // of the next program
                 } else if (reason == StopReason::TargetExited) {
                     show(color::kMuted, filled<Text::ended_with_code>(
@@ -1039,6 +1073,9 @@ void AppUi::draw_status_row() {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + char_width() * 2);
         show(text_color, text);
     };
+    if (const auto problem = path_problem(); problem && !shows_path) {
+        add(color::kAmber, tr(*problem));
+    }
     add(color::kMuted, filled<Text::steps>(status_.steps).data());
     if (mode_ == SpeedMode::Burst) {
         add(color::kMuted, filled<Text::requested>(TextValue(double{burst_hz_}, 0)).data());

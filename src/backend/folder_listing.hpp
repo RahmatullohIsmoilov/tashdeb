@@ -72,8 +72,28 @@ private:
     std::shared_ptr<Request> request_;
 };
 
-// What a path leads to. Unknown: only a launch can tell.
-enum class PathKind : std::uint8_t { Unknown, Program, Missing, Folder, OtherFile, Denied };
+// What a path leads to.
+enum class PathKind : std::uint8_t {
+    Unknown,      // only a launch can tell, for example because permission is missing
+    Program,
+    Missing,
+    Folder,
+    OtherFile,
+    Damaged,      // the end of the program is missing
+    NoLoader,     // it needs a program loader that is not installed (Linux)
+    Busy,         // another program does not let anybody read it (Windows)
+    Unreachable,  // the server does not answer (Windows)
+};
+
+struct PathState {
+    PathKind kind = PathKind::Unknown;
+    bool is_remote = false;  // looking at it means asking another computer
+};
+
+// A path that begins with two separators, as \\server\share does. Windows contacts that
+// computer as soon as anybody looks at the path, and may send it sign-in data. So nobody
+// should look while the name is half typed. Always false on Linux.
+[[nodiscard]] bool is_network_path(const std::string& path);
 
 // Looks at the file without starting it. May take long, as list_folder() may.
 [[nodiscard]] PathKind find_path_kind(const std::string& path);
@@ -87,12 +107,12 @@ public:
     void cancel() noexcept { request_.reset(); }
     [[nodiscard]] bool is_checking() const noexcept { return request_ != nullptr; }
     // The answer, once, as soon as it is there.
-    [[nodiscard]] std::optional<PathKind> take();
+    [[nodiscard]] std::optional<PathState> take();
 
 private:
     struct Request {
         std::atomic<bool> done{false};
-        PathKind kind = PathKind::Unknown;  // belongs to the thread until `done` is set
+        PathState state;  // belongs to the thread until `done` is set
     };
     std::shared_ptr<Request> request_;
 };

@@ -28,8 +28,10 @@ jobs:
       - name: Open the window on a virtual display
         run: |
           # The display and Mesa alone took up to 3.5 seconds to start on these machines.
-          timeout 20 xvfb-run -a ./build/tashdeb --target ./build/target_micro | tee window.log || true
+          timeout 20 xvfb-run -a ./build/tashdeb --language-file languages/en.txt \
+            --target ./build/target_edge library | tee window.log || true
           grep "^OpenGL" window.log
+          grep -E "^0 problems, ([0-9]+) of \1 texts" window.log
       - name: Stepping speed of this runner
         run: ./build/bench_step ./build/target_micro 2
 

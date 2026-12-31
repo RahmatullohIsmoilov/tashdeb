@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <sys/personality.h>
 #include <sys/ptrace.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/user.h>
@@ -84,7 +85,9 @@ template <typename T>
 [[nodiscard]] std::string errno_text(const char* what, int error) {
     const auto reason = [&]() -> const char* {
         switch (error) {
-            case ENOENT: return "there is no such file";
+            case ENOENT:
+            case ENOTDIR: return "there is no such file";
+            case ETXTBSY: return "another program is using it";
             case EACCES:
             case EPERM: return "access was denied";
             case ENOEXEC: return "it is not a program for this system";
@@ -92,6 +95,19 @@ template <typename T>
         }
     };
     return std::string(what) + ": " + reason();
+}
+
+[[nodiscard]] std::string launch_error_text(const std::string& path, int error) {
+    const std::string what = "cannot run " + path;
+    struct stat info {};
+    const bool exists = ::stat(path.c_str(), &info) == 0;
+    if (exists && S_ISDIR(info.st_mode)) {
+        return what + ": it is a folder";
+    }
+    if (exists && error == ENOENT) {  // the kernel did not find the program loader
+        return what + ": a file that it needs to start is missing";
+    }
+    return errno_text(what.c_str(), error);
 }
 
 [[nodiscard]] const char* signal_name(int signal) {
@@ -1022,7 +1038,7 @@ bool LinuxBackend::start_child(const std::string& exe_path, const std::vector<st
         if (event.kind == EventKind::Exited) {
             int error = 0;
             err = ::read(failed.read_end.get(), &error, sizeof(error)) == sizeof(error)
-                      ? errno_text(("cannot run " + exe_path).c_str(), error)
+                      ? launch_error_text(exe_path, error)
                       : "the new process ended before the program started";
             return false;
         }
@@ -1100,8 +1116,13 @@ bool LinuxBackend::launch(const std::string& exe_path, const std::vector<std::st
         RunRequest to_entry;
         to_entry.break_addr = entry_;
         to_entry.thread_id = static_cast<std::uint32_t>(pid_);
-        ok = run_native(to_entry, err) == StopReason::BreakpointHit;
+        const StopReason reason = run_native(to_entry, err);
+        ok = reason == StopReason::BreakpointHit;
         if (!ok) {
+            if (reason == StopReason::TargetExited && last_stop_.code == 127) {
+                // The program loader has written the name to the terminal.
+                err = "a library that it needs is missing or does not fit";
+            }
             err = "the program stopped before its entry point: " + err;
         }
     }
