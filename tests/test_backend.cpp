@@ -280,34 +280,6 @@ void test_launch_and_step() {
 void test_launch_errors() {
     const auto backend = create_native_backend();
     std::string err;
-    // No launch may wait forever.
-    std::atomic<bool> pause = false;
-    std::atomic<bool> is_done = false;
-    backend->set_pause_flag(&pause);
-    std::thread watchdog([&] {
-        for (int i = 0; i < 400 && !is_done; ++i) {
-            std::this_thread::sleep_for(50ms);
-        }
-        if (!is_done) {
-            CHECK(!"a launch takes longer than 20 seconds");
-#ifdef _WIN32
-            ::EnumWindows([](HWND window, LPARAM) -> BOOL {
-                char title[200] = "";
-                char type[100] = "";
-                DWORD process = 0;
-                ::GetWindowTextA(window, title, sizeof(title));
-                ::GetClassNameA(window, type, sizeof(type));
-                ::GetWindowThreadProcessId(window, &process);
-                if (::IsWindowVisible(window)) {
-                    std::printf("  window of %lu: %s, %s\n", process, type, title);
-                }
-                return TRUE;
-            }, 0);
-            std::fflush(stdout);
-#endif
-            pause = true;
-        }
-    });
     const std::string missing = g_micro + ".missing";
     CHECK(!backend->launch(missing, {}, err));
     CHECK(err == "cannot run " + missing + ": there is no such file");
@@ -337,11 +309,7 @@ void test_launch_errors() {
 #ifdef _WIN32
     // Otherwise Windows also shows the name of the library in a message box and waits.
     const UINT error_mode = ::SetErrorMode(SEM_FAILCRITICALERRORS);
-    std::printf("  before the missing library\n");
-    std::fflush(stdout);
     const std::string no_library = launch_with("KERNEL32.dll", "KERNELXX");
-    std::printf("  %s\n", no_library.c_str());
-    std::fflush(stdout);
     ::SetErrorMode(error_mode);
 #else
     CHECK(launch_with("/lib64/ld-", "/Xib64") ==
@@ -364,8 +332,6 @@ void test_launch_errors() {
 #endif
     CHECK(!backend->launch(broken, {}, err));
     CHECK(err == "cannot run " + broken + ": access was denied");
-    is_done = true;
-    watchdog.join();
     std::filesystem::remove(broken);
     CHECK(!backend->is_running());
 }

@@ -77,12 +77,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -B build
       - run: cmake --build build --config Release --parallel
-      - name: Trace a failing launch
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          TASHDEB_TRACE=1 ./build/Release/test_backend.exe build/Release/target_micro.exe \
-            build/Release/target_edge.exe launch_errors 2>&1 | head -300 || true
       - run: ctest --test-dir build -C Release --output-on-failure
       - name: Stepping speed of this runner
         run: .\build\Release\bench_step.exe .\build\Release\target_micro.exe 2

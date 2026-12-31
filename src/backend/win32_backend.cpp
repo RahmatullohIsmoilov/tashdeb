@@ -16,8 +16,6 @@
 #include "backend/instruction_info.hpp"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -376,14 +374,6 @@ Event Win32Backend::wait_event(DWORD timeout_ms) {
     }
     open_event_ = OpenEvent{event.dwProcessId, event.dwThreadId, DBG_CONTINUE};
     main_context_.reset();
-    if (std::getenv("TASHDEB_TRACE") != nullptr) {
-        std::fprintf(stderr, "event %lu thread %lu code %lx chance %lu\n", event.dwDebugEventCode,
-                     event.dwThreadId,
-                     event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT
-                         ? event.u.Exception.ExceptionRecord.ExceptionCode : 0,
-                     event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT
-                         ? event.u.Exception.dwFirstChance : 0);
-    }
     return classify(event);
 }
 
