@@ -368,10 +368,132 @@ void test_flow_animation() {
     app.press(ImGuiKey_F10);
     REQUIRE(app.settle());
     finish_animation(app);
-    app.press(ImGuiKey_F9);  // back: the earlier step as it ended
-    CHECK(app.ui.canvas().progress() == 1);
+    const auto shown = app.ui.canvas().shown_step();
+    app.press(ImGuiKey_F9);  // back: the same step, from its end to its beginning
+    CHECK(app.ui.canvas().shown_step() == shown);
+    CHECK(app.ui.canvas().is_backward());
+    last = app.ui.canvas().progress();
+    CHECK(last > 0.9F && last < 1);
+    for (frames = 0; app.ui.canvas().progress() > 0 && frames < 1000; ++frames) {
+        app.frame();
+        CHECK(app.ui.canvas().progress() < last);
+        last = app.ui.canvas().progress();
+    }
+    CHECK(frames > 30 && frames <= 61);
+    CHECK(!app.ui.is_animating());
     app.press(ImGuiKey_F10);  // forward: the recorded step plays again
+    CHECK(app.ui.canvas().shown_step() == shown);
+    CHECK(app.ui.canvas().progress() > 0 && app.ui.canvas().progress() < 0.5F);
+    CHECK(!app.ui.is_rewound());
+
+    app.press(ImGuiKey_F9);  // in the middle of a flight the bits turn around
+    CHECK(app.ui.canvas().is_backward());
     CHECK(app.ui.canvas().progress() < 0.5F);
+}
+
+void test_timeline_slider() {
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    const RegisterSet start = app.ui.registers();
+    for (int i = 0; i < 30; ++i) {
+        app.worker.step_once();
+    }
+    REQUIRE(app.settle());
+    const RegisterSet live = app.ui.registers();
+    // Every position shows the state that the recorded step began with.
+    for (std::uint64_t i = 30; i-- > 0;) {
+        app.ui.seek(i);
+        CHECK(app.ui.registers() == app.timeline.at(i)->prev_regs);
+        app.frame();
+        CHECK(app.ui.canvas().is_backward());
+        CHECK(app.ui.canvas().shown_step() == app.timeline.at(i)->step_index);
+    }
+    CHECK(app.ui.registers() == start);
+    app.ui.seek(20);
+    app.frame();
+    CHECK(!app.ui.canvas().is_backward());
+    CHECK(app.ui.canvas().shown_step() == app.timeline.at(19)->step_index);
+    app.ui.seek(31);  // behind the end is the end
+    CHECK(!app.ui.is_rewound());
+    CHECK(app.ui.registers() == live);
+
+    // The slider itself, dragged with the mouse across the ribbon.
+    const ImGuiWindow* ribbon = ImGui::FindWindowByName("Ribbon");
+    REQUIRE(ribbon != nullptr);
+    const float line = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFontSize() +
+                       ImGui::GetStyle().FramePadding.y * 2;
+    const float y = ImGui::GetStyle().WindowPadding.y + line * 2.4F;
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(1380, y);
+    app.frame();
+    io.AddMouseButtonEvent(0, true);
+    app.frame();
+    std::uint64_t moves = 0;
+    std::uint64_t last_rip = app.reg(RegisterId::RIP);
+    for (float x = 1380; x > 80; x -= 20) {
+        io.AddMousePosEvent(x, y);
+        app.frame();
+        moves += app.reg(RegisterId::RIP) != last_rip ? 1 : 0;
+        last_rip = app.reg(RegisterId::RIP);
+    }
+    CHECK(moves > 20);
+    CHECK(app.ui.is_rewound());
+    CHECK(app.ui.canvas().is_backward());
+    CHECK(app.ui.registers() == start);
+    io.AddMouseButtonEvent(0, false);
+    app.frame();
+    CHECK(app.worker.status().steps == 30);
+
+    // Going on takes up where the program is, and nothing recorded is lost.
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.frames_until([&] { return app.timeline.total_pushed() > 30; }));
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.settle());
+    CHECK(app.timeline.at(30)->prev_regs == live);
+}
+
+// 20,000 steps are kept. The slider begins at the oldest of them.
+void test_full_timeline() {
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    app.worker.run_burst(0);
+    REQUIRE(app.frames_until([&] { return app.timeline.total_pushed() > 20'500; }));
+    app.worker.pause();
+    REQUIRE(app.settle());
+    const std::uint64_t total = app.timeline.total_pushed();
+    app.ui.seek(total - 20'001);  // no longer there
+    CHECK(!app.ui.is_rewound());
+    app.ui.seek(total - 20'000);
+    CHECK(app.ui.is_rewound());
+    app.frame();
+    CHECK(app.ui.registers() == app.timeline.at(total - 20'000)->prev_regs);
+    app.press(ImGuiKey_F9);  // the oldest step stays in view
+    CHECK(app.ui.registers() == app.timeline.at(total - 20'000)->prev_regs);
+}
+
+// One F10 goes over a library call. The call is played first, then what it changed.
+void test_library_call() {
+    Interface app;
+    CHECK(app.ui.user_code_only());
+    REQUIRE(app.launch(g_edge, {"library"}));
+    const auto range = app.worker.status().user_code_range;
+    std::uint64_t before = 0;
+    int presses = 0;
+    for (; presses < 20'000 && before + 2 != app.timeline.total_pushed(); ++presses) {
+        before = app.timeline.total_pushed();
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+        const std::uint64_t rip = app.reg(RegisterId::RIP);
+        REQUIRE(rip >= range.first && rip < range.second);
+    }
+    REQUIRE(app.timeline.latest()->is_library_run);
+    CHECK(app.ui.canvas().shown_step() == app.timeline.at(before)->step_index);
+    for (int i = 0; i < 100; ++i) {
+        app.frame();
+    }
+    CHECK(app.ui.canvas().shown_step() == app.timeline.at(before + 1)->step_index);
+    finish_animation(app);
+    CHECK(!app.ui.is_animating());
 }
 
 void test_flip_counts() {
@@ -530,6 +652,9 @@ constexpr TestCase kTests[] = {
     {"measured_rate", test_measured_rate},
     {"no_allocation", test_no_allocation},
     {"flow_animation", test_flow_animation},
+    {"timeline_slider", test_timeline_slider},
+    {"full_timeline", test_full_timeline},
+    {"library_call", test_library_call},
     {"flip_counts", test_flip_counts},
     {"heat", test_heat},
     {"click_on_bit", test_click_on_bit},
@@ -551,12 +676,15 @@ void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::printf("usage: test_app_ui <target_micro> <target_edge>\n");
+        std::printf("usage: test_app_ui <target_micro> <target_edge> [test name]\n");
         return 2;
     }
     g_micro = argv[1];
     g_edge = argv[2];
     for (const TestCase& test : kTests) {
+        if (argc > 3 && std::string(argv[3]) != test.name) {
+            continue;
+        }
         std::printf("%s\n", test.name);
         std::fflush(stdout);
         test.run();

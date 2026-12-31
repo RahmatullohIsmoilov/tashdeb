@@ -105,6 +105,7 @@ struct StepSnapshot {
     std::array<std::uint8_t, kMaxInstructionBytes> instruction_bytes{};
     std::uint8_t instruction_len = 0;  // 0 = no instruction ran, a handler was entered
     bool is_native_run = false;  // covers several instructions; the bytes show the first
+    bool is_library_run = false;  // a native run through library code (User Code Only)
 
     // MEMORY has a known before and after only when the instruction read and wrote
     // the same address, as in `xor [rsp], rcx`. Otherwise its delta is empty.

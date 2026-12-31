@@ -46,6 +46,7 @@ struct RunRequest {
     std::uint64_t break_addr = 0;
     std::uint32_t thread_id = 0;  // the only thread whose hit counts; 0 = main thread
     std::uint64_t min_rsp = 0;    // hits with a lower RSP are deeper calls and do not count
+    bool to_end = false;          // no address at all: only an exit, exception or pause stops it
 };
 
 // Reads and writes single bytes of target code. Every thread that could run the
@@ -130,7 +131,7 @@ public:
     [[nodiscard]] virtual bool step_only(std::string& err) = 0;
 
     // Runs at native speed until req.break_addr is reached or something else stops
-    // the target. If the thread already is at break_addr, it leaves it first.
+    // the target. With req.to_end no breakpoint is placed. If the thread already is at break_addr, it leaves it first.
     // out_snapshot covers the whole run, unless the target exited.
     [[nodiscard]] virtual StopReason run_until_address(const RunRequest& req,
                                                        StepSnapshot& out_snapshot,

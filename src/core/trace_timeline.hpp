@@ -32,18 +32,26 @@ struct FlipCounts {
     }
 };
 
-// The most recent steps, oldest first. The worker pushes and the UI reads; all
-// memory is allocated once in the constructor.
+// The most recent steps, oldest first. The worker pushes and the UI reads. The
+// constructor reserves all memory, but the operating system only hands out the pages
+// that steps were written to, so a short recording uses little of the 8 MB.
 class TraceTimeline {
 public:
     static constexpr std::size_t kDefaultCapacity = 20'000;
 
     explicit TraceTimeline(std::size_t capacity = kDefaultCapacity)
-        : ring_(std::max<std::size_t>(capacity, 1)) {}
+        : capacity_(std::max<std::size_t>(capacity, 1)) {
+        ring_.reserve(capacity_);
+    }
 
     void push(const StepSnapshot& step) {
         const std::scoped_lock lock(mutex_);
-        ring_[static_cast<std::size_t>(total_ % ring_.size())] = step;
+        const auto slot = static_cast<std::size_t>(total_ % capacity_);
+        if (slot < ring_.size()) {
+            ring_[slot] = step;
+        } else {
+            ring_.push_back(step);  // never allocates, the first round fills the slots in order
+        }
         ++total_;
         counts_.add(step);
     }
@@ -53,7 +61,7 @@ public:
     void replace_latest(const StepSnapshot& entry, const StepSnapshot& iteration) {
         const std::scoped_lock lock(mutex_);
         if (total_ > 0) {
-            ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())] = entry;
+            ring_[static_cast<std::size_t>((total_ - 1) % capacity_)] = entry;
             counts_.add(iteration);
         }
     }
@@ -70,7 +78,7 @@ public:
         out = counts_;
     }
 
-    [[nodiscard]] std::size_t capacity() const noexcept { return ring_.size(); }
+    [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 
     [[nodiscard]] std::size_t size() const {
         const std::scoped_lock lock(mutex_);
@@ -88,17 +96,17 @@ public:
         if (total_ == 0) {
             return std::nullopt;
         }
-        return ring_[static_cast<std::size_t>((total_ - 1) % ring_.size())];
+        return ring_[static_cast<std::size_t>((total_ - 1) % capacity_)];
     }
 
     // The entry with this number, counted from 0 since the last clear(). Empty if it
     // does not exist yet or was already overwritten.
     [[nodiscard]] std::optional<StepSnapshot> at(std::uint64_t number) const {
         const std::scoped_lock lock(mutex_);
-        if (number >= total_ || total_ - number > ring_.size()) {
+        if (number >= total_ || total_ - number > capacity_) {
             return std::nullopt;
         }
-        return ring_[static_cast<std::size_t>(number % ring_.size())];
+        return ring_[static_cast<std::size_t>(number % capacity_)];
     }
 
     // Copies the newest steps into out, oldest first, and returns how many.
@@ -106,18 +114,19 @@ public:
         const std::scoped_lock lock(mutex_);
         const std::size_t count = std::min(out.size(), size_locked());
         for (std::size_t i = 0; i < count; ++i) {
-            out[i] = ring_[static_cast<std::size_t>((total_ - count + i) % ring_.size())];
+            out[i] = ring_[static_cast<std::size_t>((total_ - count + i) % capacity_)];
         }
         return count;
     }
 
 private:
     [[nodiscard]] std::size_t size_locked() const noexcept {
-        return static_cast<std::size_t>(std::min<std::uint64_t>(total_, ring_.size()));
+        return static_cast<std::size_t>(std::min<std::uint64_t>(total_, capacity_));
     }
 
     mutable std::mutex mutex_;
-    std::vector<StepSnapshot> ring_;
+    std::size_t capacity_;
+    std::vector<StepSnapshot> ring_;  // the slots used so far
     std::uint64_t total_ = 0;
     FlipCounts counts_;
 };

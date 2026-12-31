@@ -4,6 +4,18 @@ Watch real x86_64 machine bytes and registers flow as live `0`s and `1`s on Wind
 
 Tashdeb is a native C++20 debugger and real-time bit-flow visualizer built with SDL2, Dear ImGui and Zydis. It is in early development.
 
+## Download
+
+Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilov/tashdeb/releases) page has ready-made builds: `tashdeb-windows-x64.zip` for Windows and `tashdeb-linux-x86_64.tar.gz` for Linux with glibc 2.36 or newer, such as Ubuntu 24.04 and Debian 12. Unpack one and run this in its folder:
+
+```bash
+# Linux
+./tashdeb --target ./target_micro
+
+# Windows
+.\tashdeb.exe --target .\target_micro.exe
+```
+
 ## Build
 
 You need CMake 3.24+, Git and a C++20 compiler. SDL2, Dear ImGui and Zydis are downloaded and built for you.
@@ -39,18 +51,29 @@ Everything after the path is passed to the program. You can also start Tashdeb a
 | Key | Action |
 |---|---|
 | F10 | Run one instruction, or go one recorded step forward after a rewind |
-| F9 | Go one recorded step back |
+| F9 | Go one recorded step back and watch its bits fly in reverse |
 | Space | Play or pause |
 
 - **Bit Flow** shows the step that just ran: its bytes fly from `RIP` to the decoder, the operands to the ALU, and the result into the registers, the flags or memory. Lower the speed to watch longer.
 - In **Burst Heat** the same panel colors every register bit by how often it flips, from dark (never) through cyan to amber (every 10 steps or more often). A pause keeps the picture.
 - **Point at a bit** to see its weight and how often it flipped. **Click it** to run until it flips.
 - **Microscope** plays 0.5 to 10 instructions per second. **Burst Heat** requests 100 to 5,000 and shows the speed that was really achieved.
+- **Timeline** goes through the last 20,000 recorded steps when you drag it. Only the view goes back, not the program: Play always goes on where the program is.
+- **User Code Only** runs library functions such as `printf` at full speed and stops right behind the call. It is on by default. Switch it off to step through library code as well.
 - **Collapse Loop** runs to the end of a loop at full speed. It lights up on the jump back to the start of a loop and on `REP` instructions.
 - **Bit-Trigger** runs until a bit flips or has a value, a flag changes, or `RIP` reaches an address.
 - Amber marks the bits that the last instruction changed.
 
 Tashdeb needs OpenGL 3.3. If a virtual machine does not offer it, start Tashdeb with `LIBGL_ALWAYS_SOFTWARE=1` in front of the command. If the text has the wrong size, add `--scale 1.5` before `--target`.
+
+### Limits of User Code Only
+
+Some code of your own program runs without being shown, until the program is back behind the library call or stops for another reason:
+
+- functions that a library calls, such as the comparison function of `qsort`
+- code reached by a C++ exception or `longjmp` that leaves a library function without returning from it
+
+A trigger on an address (**Bit-Trigger**, "RIP reaches address") stops there anyway.
 
 ## Measure the stepping speed
 

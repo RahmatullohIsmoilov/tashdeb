@@ -151,6 +151,7 @@ void DebugWorker::begin_run(IDebugBackend& backend) {
     const std::scoped_lock lock(mutex_);
     status_.state = WorkerState::Running;
     status_.trigger_fired = false;
+    status_.is_in_library = false;
     status_.last_stop.reset();
     status_.steps_per_second = 0;
     status_.message = {};
@@ -178,6 +179,7 @@ void DebugWorker::end_run(IDebugBackend& backend, const std::string& message,
     status_.steps = steps_;
     status_.last_stop = stop;
     status_.trigger_fired = trigger_fired;
+    status_.is_in_library = false;
     status_.user_code_range = backend.user_code_range();
     status_.main_thread_id = backend.main_thread_id();
     status_.message = {};
@@ -253,6 +255,66 @@ void DebugWorker::record_merged(const StepSnapshot& snapshot, StepSnapshot& entr
     }
 }
 
+bool DebugWorker::must_skip(const IDebugBackend& backend, std::uint64_t rip) const {
+    const auto [first, last] = backend.user_code_range();
+    return user_code_only_.load(std::memory_order_relaxed) && first < last &&
+           (rip < first || rip >= last);
+}
+
+bool DebugWorker::advance(IDebugBackend& backend, Recording& recording) {
+    // Already in a library: the user stopped there, or has only now asked to skip it.
+    if (const auto registers = backend.registers();
+        registers && must_skip(backend, registers->rip)) {
+        return leave_library(backend, *registers, recording);
+    }
+    StepSnapshot snapshot;
+    if (!step(backend, snapshot)) {
+        return false;
+    }
+    if (recording.merge_rep) {
+        record_merged(snapshot, recording.entry);
+    } else {
+        timeline_.push(snapshot);
+    }
+    if (recording.rule != nullptr && recording.rule->evaluate(snapshot)) {
+        recording.matched = true;
+        return true;
+    }
+    return !must_skip(backend, snapshot.curr_regs.rip) ||
+           leave_library(backend, snapshot.curr_regs, recording);
+}
+
+bool DebugWorker::leave_library(IDebugBackend& backend, const RegisterSet& registers,
+                                Recording& recording) {
+    const RunRequest request = find_library_exit(backend, registers);
+    {
+        const std::scoped_lock lock(mutex_);
+        status_.is_in_library = true;
+    }
+    StepSnapshot snapshot;
+    std::string message;
+    const StopReason reason = backend.run_until_address(request, snapshot, message);
+    if (backend.is_running() && reason != StopReason::Error) {
+        snapshot.is_native_run = true;
+        snapshot.is_library_run = true;
+        timeline_.push(snapshot);
+        recording.entry = snapshot;
+        ++steps_;
+        view_.last_step = snapshot;
+        view_.has_last_step = true;
+    }
+    if (reason != StopReason::BreakpointHit) {
+        end_run(backend, message, backend.last_stop());
+        return false;
+    }
+    {
+        const std::scoped_lock lock(mutex_);
+        status_.is_in_library = false;
+    }
+    recording.matched = recording.rule != nullptr && recording.rule->evaluate(snapshot);
+    return true;
+}
+
 void DebugWorker::execute(IDebugBackend& backend, const Launch& command) {
     begin_run(backend);
     timeline_.clear();
@@ -282,9 +344,8 @@ void DebugWorker::execute(IDebugBackend& backend, const Terminate&) {
 
 void DebugWorker::execute(IDebugBackend& backend, const StepOnce&) {
     begin_run(backend);
-    StepSnapshot snapshot;
-    if (step(backend, snapshot)) {
-        timeline_.push(snapshot);
+    Recording recording;
+    if (advance(backend, recording)) {
         end_run(backend, "");
     }
 }
@@ -296,8 +357,7 @@ void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
                                     std::chrono::duration<double>(1.0 / command.target_hz))
                               : Clock::duration::zero();
     auto next = Clock::now();
-    StepSnapshot snapshot;
-    StepSnapshot entry;
+    Recording recording{command.merge_rep};
     while (!should_yield()) {
         if (interval > Clock::duration::zero()) {
             const auto now = Clock::now();
@@ -311,13 +371,8 @@ void DebugWorker::execute(IDebugBackend& backend, const RunSteps& command) {
             }
             next = std::max(next, now - command.max_backlog) + interval;
         }
-        if (!step(backend, snapshot)) {
+        if (!advance(backend, recording)) {
             return;
-        }
-        if (command.merge_rep) {
-            record_merged(snapshot, entry);
-        } else {
-            timeline_.push(snapshot);
         }
         refresh_view(backend);
     }
@@ -332,14 +387,12 @@ void DebugWorker::execute(IDebugBackend& backend, const RunUntilTrigger& command
         run_to(backend, request, true);
         return;
     }
-    StepSnapshot snapshot;
-    StepSnapshot entry;
+    Recording recording{true, &command.rule};
     while (!should_yield()) {
-        if (!step(backend, snapshot)) {
+        if (!advance(backend, recording)) {
             return;
         }
-        record_merged(snapshot, entry);
-        if (command.rule.evaluate(snapshot)) {
+        if (recording.matched) {
             end_run(backend, "", std::nullopt, true);
             return;
         }

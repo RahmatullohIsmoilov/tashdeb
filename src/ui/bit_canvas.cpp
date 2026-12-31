@@ -157,7 +157,6 @@ int bit_count(const DataTransferEdge& edge) {
 void BitCanvas::update(const TraceTimeline& timeline, const InstructionDecoder& decoder,
                        const Frame& frame) {
     update_heat(timeline);
-    seconds_ += ImGui::GetIO().DeltaTime;
     if (!frame.step) {
         step_.reset();
         instruction_.reset();
@@ -165,15 +164,21 @@ void BitCanvas::update(const TraceTimeline& timeline, const InstructionDecoder& 
         return;
     }
     if (step_ && step_->step_index == frame.step->step_index) {
+        const float passed = ImGui::GetIO().DeltaTime;
+        if (frame.is_backward != is_backward_) {
+            // The bits turn around where they are.
+            seconds_ = std::min(seconds_, duration_);
+            is_backward_ = frame.is_backward;
+        }
+        seconds_ = is_backward_ ? std::max(seconds_ - passed, 0.0F) : seconds_ + passed;
         return;
     }
-    // Going back in the history shows the earlier step as it ended.
-    const bool is_newer = !step_ || frame.step->step_index > step_->step_index;
     step_ = frame.step;
     instruction_ = decoder.decode(*step_);
     plan_ = instruction_ ? build_flow_plan(*step_, *instruction_) : StepFlowPlan{};
     duration_ = std::max(frame.step_seconds, 0.05F);
-    seconds_ = is_newer && !frame.show_heat ? 0.0F : duration_ + kIgnitionEnd;
+    is_backward_ = frame.is_backward;
+    seconds_ = frame.show_heat ? duration_ + kIgnitionEnd : is_backward_ ? duration_ : 0.0F;
 }
 
 void BitCanvas::update_heat(const TraceTimeline& timeline) {
@@ -202,7 +207,7 @@ void BitCanvas::update_heat(const TraceTimeline& timeline) {
 }
 
 bool BitCanvas::is_animating() const noexcept {
-    return step_ && seconds_ < duration_ + kIgnitionEnd;
+    return step_ && (is_backward_ ? seconds_ > 0 : seconds_ < duration_ + kIgnitionEnd);
 }
 
 float BitCanvas::progress() const noexcept {
@@ -446,7 +451,8 @@ void BitCanvas::draw_tooltip(RegisterBit bit, const Frame& frame) const {
     if (frame.step) {
         const bool before = test_bit(frame.step->prev_regs.get(bit.reg), bit.bit);
         const bool after = test_bit(frame.step->curr_regs.get(bit.reg), bit.bit);
-        ImGui::Text("Last step: %d before, %d after", before ? 1 : 0, after ? 1 : 0);
+        ImGui::Text("%s step: %d before, %d after", is_backward_ ? "Next" : "Last",
+                    before ? 1 : 0, after ? 1 : 0);
     } else {
         ImGui::Text("Now %d", test_bit(frame.registers.get(bit.reg), bit.bit) ? 1 : 0);
     }
@@ -463,6 +469,7 @@ void BitCanvas::draw_tooltip(RegisterBit bit, const Frame& frame) const {
 void BitCanvas::draw_flow_caption(const Box& area, const Frame& frame) const {
     std::array<char, 200> text{};
     ImU32 tint = color::kText;
+    const char* what = !is_backward_ ? "Last step" : progress() > 0 ? "Going back" : "Next step";
     if (!step_) {
         tint = color::kMuted;
         std::snprintf(text.data(), text.size(), "%s",
@@ -470,15 +477,16 @@ void BitCanvas::draw_flow_caption(const Box& area, const Frame& frame) const {
                                                        : "No step yet. Press F10 to run one.");
     } else if (step_->is_native_run) {
         tint = color::kAmber;
-        std::snprintf(text.data(), text.size(), "Ran at full speed from %" PRIx64 " to %" PRIx64,
+        std::snprintf(text.data(), text.size(), "%s from %" PRIx64 " to %" PRIx64,
+                      step_->is_library_run ? "Skipped library code" : "Ran at full speed",
                       step_->prev_regs.rip, step_->curr_regs.rip);
     } else if (!instruction_) {
-        std::snprintf(text.data(), text.size(), "%s", "Last step: a handler was entered");
+        std::snprintf(text.data(), text.size(), "%s: a handler was entered", what);
     } else if (step_->rep_count > 1) {
-        std::snprintf(text.data(), text.size(), "Last step: %s, %" PRIu64 " iterations",
+        std::snprintf(text.data(), text.size(), "%s: %s, %" PRIu64 " iterations", what,
                       instruction_->text.data(), step_->rep_count);
     } else {
-        std::snprintf(text.data(), text.size(), "Last step: %s", instruction_->text.data());
+        std::snprintf(text.data(), text.size(), "%s: %s", what, instruction_->text.data());
     }
 
     struct StageName {
