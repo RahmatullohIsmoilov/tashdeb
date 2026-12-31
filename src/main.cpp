@@ -185,6 +185,8 @@ GlWindow open_window(float wanted_scale) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    // Flat drawing needs no depth buffer. SDL asks for one by default, which costs memory.
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
 
     const float scale = wanted_scale > 0 ? wanted_scale : desktop_scale(0);
     int width = static_cast<int>(kWindowWidth * scale);
