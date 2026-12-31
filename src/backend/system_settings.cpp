@@ -12,6 +12,8 @@
 
 #include "backend/system_settings.hpp"
 
+#include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -75,6 +77,33 @@ void hand_back_memory() {
     constexpr auto kAsLittleAsPossible = static_cast<SIZE_T>(-1);
     (void)::SetProcessWorkingSetSize(::GetCurrentProcess(), kAsLittleAsPossible,
                                      kAsLittleAsPossible);
+#endif
+}
+
+void close_own_console() {
+#ifdef _WIN32
+    std::array<DWORD, 2> processes{};
+    if (::GetConsoleProcessList(processes.data(), static_cast<DWORD>(processes.size())) != 1) {
+        return;  // there is none, or a shell uses it too
+    }
+    // Text goes nowhere from now on, unless it goes to a file or a pipe.
+    struct Stream {
+        std::FILE* file;
+        const char* mode;
+        DWORD id;
+    };
+    for (const auto& [file, mode, id] : {Stream{stdin, "r", STD_INPUT_HANDLE},
+                                         Stream{stdout, "w", STD_OUTPUT_HANDLE},
+                                         Stream{stderr, "w", STD_ERROR_HANDLE}}) {
+        DWORD console_mode = 0;
+        if (::GetConsoleMode(::GetStdHandle(id), &console_mode) != FALSE) {
+            std::FILE* reopened = nullptr;
+            (void)::freopen_s(&reopened, "NUL", mode, file);
+            // Otherwise a target would write there too, and not to its own console.
+            ::SetStdHandle(id, nullptr);
+        }
+    }
+    ::FreeConsole();
 #endif
 }
 

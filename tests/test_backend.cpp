@@ -14,6 +14,7 @@
 #include "backend/debug_worker.hpp"
 #include "backend/folder_listing.hpp"
 #include "backend/step_recorder.hpp"
+#include "backend/system_settings.hpp"
 #include "core/decoder.hpp"
 
 #include <algorithm>
@@ -1170,6 +1171,81 @@ void test_worker_pacing_and_pause() {
     std::this_thread::sleep_for(200ms);
 }
 
+#ifdef _WIN32
+// The console belongs to a whole process, so the test starts itself again in several roles.
+constexpr int kConsoleOk = 77;
+std::string g_self;
+
+int start_self(const std::string& role, DWORD flags) {
+    std::string command = "\"" + g_self + "\" " + role;
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION info{};
+    if (::CreateProcessA(g_self.c_str(), command.data(), nullptr, nullptr, FALSE, flags, nullptr,
+                         nullptr, &startup, &info) == FALSE) {
+        return -1;
+    }
+    DWORD code = 0;
+    if (::WaitForSingleObject(info.hProcess, 60'000) != WAIT_OBJECT_0 ||
+        ::GetExitCodeProcess(info.hProcess, &code) == FALSE) {
+        ::TerminateProcess(info.hProcess, 1);
+    }
+    ::CloseHandle(info.hThread);
+    ::CloseHandle(info.hProcess);
+    return static_cast<int>(code);
+}
+
+bool can_write_to_console() {
+    DWORD mode = 0;
+    return ::GetConsoleMode(::GetStdHandle(STD_OUTPUT_HANDLE), &mode) != FALSE &&
+           std::printf("text\n") > 0 && std::fflush(stdout) == 0;
+}
+
+// Another number for each problem, because nobody sees what these processes print.
+int play_console_role(std::string_view role) {
+    if (role == "--target") {
+        return can_write_to_console() ? kConsoleOk : 1;
+    }
+    if (role == "--shared") {  // like Tashdeb started in cmd
+        close_own_console();
+        return can_write_to_console() ? kConsoleOk : 2;
+    }
+    // Like Tashdeb started with a double click, before Windows 11 24H2.
+    if (!can_write_to_console()) {
+        return 3;
+    }
+    if (start_self("--shared", 0) != kConsoleOk) {
+        return 4;
+    }
+    close_own_console();
+    if (::GetConsoleCP() != 0) {
+        return 5;
+    }
+    if (std::printf("nobody reads this\n") < 0 || std::fflush(stdout) != 0) {
+        return 6;
+    }
+    // The target gets a console that works.
+    const auto backend = create_native_backend();
+    std::string err;
+    if (!backend->launch(g_self, {"--target"}, err)) {
+        return 7;
+    }
+    RunRequest request;
+    request.to_end = true;
+    StepSnapshot snapshot;
+    if (backend->run_until_address(request, snapshot, err) != StopReason::TargetExited) {
+        return 8;
+    }
+    return static_cast<int>(backend->last_stop().code);
+}
+
+void test_own_console() {
+    CHECK(start_self("--own", CREATE_NEW_CONSOLE) == kConsoleOk);
+}
+#endif
+
 struct TestCase {
     const char* name;
     void (*run)();
@@ -1202,11 +1278,20 @@ constexpr TestCase kTests[] = {
     {"user_code_only_steps", test_user_code_only_steps},
     {"user_code_only_stops", test_user_code_only_stops},
     {"worker_pacing_and_pause", test_worker_pacing_and_pause},
+#ifdef _WIN32
+    {"own_console", test_own_console},
+#endif
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    g_self = std::filesystem::absolute(argv[0]).string();
+    if (argc == 2 && std::string_view(argv[1]).starts_with("--")) {
+        return play_console_role(argv[1]);
+    }
+#endif
     if (argc < 3) {
         std::printf("usage: test_backend <target_micro> <target_edge> [test name]\n");
         return 2;

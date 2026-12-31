@@ -6,7 +6,7 @@ Tashdeb is a native C++20 debugger and real-time bit-flow visualizer built with 
 
 ## Download
 
-Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilov/tashdeb/releases) page has ready-made builds: `tashdeb-windows-x64.zip` for Windows and `tashdeb-linux-x86_64.tar.gz` for Linux with glibc 2.36 or newer, such as Ubuntu 24.04 and Debian 12. Unpack one and run this in its folder:
+The [Releases](https://github.com/RahmatullohIsmoilov/tashdeb/releases) page has ready-made builds: `tashdeb-windows-x64.zip` for Windows and `tashdeb-linux-x86_64.tar.gz` for Linux with glibc 2.36 or newer, such as Ubuntu 24.04 and Debian 12. Unpack one and run this in its folder:
 
 ```bash
 # Linux
@@ -48,7 +48,7 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\tashdeb.exe --target .\build\Release\target_micro.exe
 ```
 
-Everything after the path is passed to the program. You can also start Tashdeb alone, press **...** to choose a program from your folders, and press Launch. The status line says if a path that you type leads nowhere, to a folder or to a file that cannot be started, and notices when that changes. Problems with permission appear after Launch. A network path such as `\\server\folder` is checked when you click outside the field, so that a half typed name does not contact another computer. The list shows folders and programs only (`.exe` files on Windows, x86_64 ELF programs on Linux). Move the blue row with the arrow keys, Page Up, Page Down, Home and End, and press Enter to open it. Press a letter to jump to the next name that begins with it, or type the first letters quickly. Press Ctrl+F or click the search field to find a part of a name, or type a dot there to see hidden folders. **Back** and **Forward** (Alt+Left, Alt+Right) go through the folders that you have visited, as the side buttons of a mouse do. Names in Cyrillic, Greek, Arabic, Hebrew, Chinese, Japanese and Korean are drawn with the fonts of your system. On Linux, Chinese, Japanese and Korean need the package `fonts-noto-cjk`, which Ubuntu Desktop usually has.
+Everything after the path is passed to the program. On Windows, a program that prints text shows it in the terminal that Tashdeb was started from. If you start Tashdeb with a double click, that program gets a window of its own, which closes when it ends. You can also start Tashdeb alone, press **...** to choose a program from your folders, and press Launch. The status line says if a path that you type leads nowhere, to a folder or to a file that cannot be started, and notices when that changes. Problems with permission appear after Launch. A network path such as `\\server\folder` is checked when you click outside the field, so that a half typed name does not contact another computer. The list shows folders and programs only (`.exe` files on Windows, x86_64 ELF programs on Linux). Move the blue row with the arrow keys, Page Up, Page Down, Home and End, and press Enter to open it. Press a letter to jump to the next name that begins with it, or type the first letters quickly. Press Ctrl+F or click the search field to find a part of a name, or type a dot there to see hidden folders. **Back** and **Forward** (Alt+Left, Alt+Right) go through the folders that you have visited, as the side buttons of a mouse do. Names in Cyrillic, Greek, Arabic, Hebrew, Chinese, Japanese and Korean are drawn with the fonts of your system. On Linux, Chinese, Japanese and Korean need the package `fonts-noto-cjk`, which Ubuntu Desktop usually has.
 
 | Key | Action |
 |---|---|

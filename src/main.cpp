@@ -556,5 +556,6 @@ int main(int argc, char* argv[]) {
         tashdeb::print_versions();
         return 0;
     }
+    tashdeb::close_own_console();
     return tashdeb::run(*options);
 }
