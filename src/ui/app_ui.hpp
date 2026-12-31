@@ -7,6 +7,7 @@
 #include "core/trace_timeline.hpp"
 #include "ui/bit_canvas.hpp"
 #include "ui/file_browser.hpp"
+#include "ui/font_fallback.hpp"
 
 #include <array>
 #include <cstddef>
@@ -35,6 +36,8 @@ class AppUi {
 public:
     AppUi(DebugWorker& worker, const TraceTimeline& timeline);
 
+    // Before ImGui::NewFrame(), because fonts cannot change during a frame.
+    void prepare_frame();
     // One frame, between ImGui::NewFrame() and ImGui::Render().
     void draw();
 
@@ -125,7 +128,8 @@ private:
     InstructionDecoder decoder_;
 
     std::array<char, FileBrowser::kPathSize> path_{};
-    FileBrowser browser_;
+    FontFallback fonts_;
+    FileBrowser browser_{fonts_};
     std::string args_path_;  // the arguments belong to this program only
     std::vector<std::string> args_;
 

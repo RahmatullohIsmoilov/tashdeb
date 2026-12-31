@@ -3,6 +3,7 @@
 #include "ui/draw_util.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>  // ImTextCharFromUtf8
 
 #include <algorithm>
 #include <cstdio>
@@ -14,11 +15,49 @@ namespace {
 
 constexpr const char* kWindow = "Choose a program";
 
+// The small form of a Latin, Greek or Cyrillic letter. The C library would need the
+// language of the system for this.
+unsigned int to_small(unsigned int c) {
+    const auto in = [c](unsigned int first, unsigned int last) { return c >= first && c <= last; };
+    if (in('A', 'Z') || (in(0xC0, 0xDE) && c != 0xD7) || in(0x391, 0x3AB) || in(0x410, 0x42F)) {
+        return c + 0x20;
+    }
+    if (in(0x400, 0x40F)) {
+        return c + 0x50;
+    }
+    // In these ranges every capital letter stands in front of its small one.
+    if (in(0x100, 0x12F) || in(0x14A, 0x177) || in(0x460, 0x481) || in(0x48A, 0x4BF) ||
+        in(0x4D0, 0x52F)) {
+        return c | 1U;
+    }
+    return in(0x4C1, 0x4CE) ? c + (c & 1U) : c;
+}
+
+unsigned int next_letter(std::string_view& text) {
+    unsigned int code = 0;
+    const int size = ImTextCharFromUtf8(&code, text.data(), text.data() + text.size());
+    text.remove_prefix(std::min(static_cast<std::size_t>(std::max(size, 1)), text.size()));
+    return to_small(code);
+}
+
+bool begins_with(std::string_view text, std::string_view part) {
+    while (!part.empty()) {
+        if (text.empty() || next_letter(text) != next_letter(part)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Does not care about capital letters.
 bool contains(std::string_view text, std::string_view part) {
-    const auto lower = [](char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    };
-    return !std::ranges::search(text, part, {}, lower, lower).empty() || part.empty();
+    while (!begins_with(text, part)) {
+        if (text.empty()) {
+            return false;
+        }
+        (void)next_letter(text);
+    }
+    return true;
 }
 
 void draw_folder_icon(ImVec2 at, float size) {
@@ -72,6 +111,10 @@ void FileBrowser::receive_listing() {
         return;
     }
     listing_ = std::move(*arrived);
+    fonts_.need(listing_.folder);
+    for (const FolderEntry& entry : listing_.entries) {
+        fonts_.need(entry.name);
+    }
     filter_[0] = '\0';
     ++visit_;
     focus_filter_ = true;
@@ -238,6 +281,7 @@ std::optional<std::string> FileBrowser::draw() {
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##filter", "Type a part of the name", filter_.data(),
                                  filter_.size())) {
+        fonts_.need(filter_.data());
         apply_filter();
     }
     ImGui::PopID();

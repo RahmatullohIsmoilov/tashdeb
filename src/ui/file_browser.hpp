@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/folder_listing.hpp"
+#include "ui/font_fallback.hpp"
 
 #include <array>
 #include <cstddef>
@@ -16,6 +17,8 @@ class FileBrowser {
 public:
     // The longest path it returns, with the zero at its end.
     static constexpr std::size_t kPathSize = 4096;
+
+    explicit FileBrowser(FontFallback& fonts) : fonts_(fonts) {}
 
     // Shows the folder of `path`, or the working directory if there is none.
     void open(const std::string& path);
@@ -44,6 +47,7 @@ private:
 
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
 
+    FontFallback& fonts_;
     FolderLoader loader_;
     FolderListing listing_;
     std::vector<std::size_t> rows_;  // the entries that match the filter

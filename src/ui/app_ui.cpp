@@ -236,6 +236,10 @@ void AppUi::launch(const std::string& path, std::vector<std::string> args) {
     std::snprintf(path_.data(), path_.size(), "%s", path.c_str());
     args_path_ = path;
     args_ = std::move(args);
+    fonts_.need(path);
+    for (const std::string& arg : args_) {
+        fonts_.need(arg);
+    }
     cursor_.reset();
     is_playing_ = false;
     awaits_trigger_ = false;
@@ -592,6 +596,12 @@ void AppUi::list_history() {
 // Ribbon
 // ---------------------------------------------------------------------------
 
+void AppUi::prepare_frame() {
+    if (fonts_.load()) {
+        prepared_font_size_ = 0;
+    }
+}
+
 void AppUi::draw() {
     if (const float size = ImGui::GetFontSize(); size != prepared_font_size_) {
         prepared_font_size_ = size;
@@ -642,6 +652,9 @@ void AppUi::draw_target_row() {
     bool wants_launch = ImGui::InputTextWithHint("##path", "Path of the program to debug",
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::IsItemEdited()) {
+        fonts_.need(path_.data());
+    }
     if (wrapping_button("...", true)) {
         browser_.open(path_.data());
     }

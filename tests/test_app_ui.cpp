@@ -2,6 +2,7 @@
 // targets. Usage: test_app_ui <target_micro> <target_edge>
 #include "backend/debug_worker.hpp"
 #include "backend/folder_listing.hpp"
+#include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
 
@@ -88,6 +89,7 @@ struct Interface {
 
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0F / 60.0F;
+        ui.prepare_frame();
         ImGui::NewFrame();
         ui.draw();
         ImGui::Render();
@@ -749,14 +751,14 @@ void test_file_browser() {
     app.press(ImGuiKey_Escape);
     app.click({browse_x, row_y});
     REQUIRE(app.frames_until(loaded));
-    type("DAS");  // finds nothing in Cyrillic
+    type("DAS");  // Latin letters find nothing in Cyrillic
     CHECK(browser.selected() == nullptr);
     app.press(ImGuiKey_Enter);
     CHECK(browser.is_open());
     app.press(ImGuiKey_Escape);
     app.click({browse_x, row_y});
     REQUIRE(app.frames_until(loaded));
-    type(kPrograms.c_str());
+    type(reinterpret_cast<const char*>(u8"аСТ"));  // capital letters make no difference
     CHECK(selected() == kPrograms);
     app.press(ImGuiKey_Enter);
     REQUIRE(app.frames_until(loaded));
@@ -813,6 +815,35 @@ void test_file_browser() {
     CHECK(browser.listing().entries.empty());
 }
 
+// Letters that the built-in font lacks come from a font of the system, once they appear.
+void test_other_alphabets() {
+    const bool has_font = std::ranges::any_of(system_font_files(), [](const std::string& file) {
+        return std::filesystem::exists(file);
+    });
+#ifdef _WIN32
+    CHECK(has_font);
+#endif
+    Interface app;
+    ImFont* font = ImGui::GetIO().Fonts->Fonts[0];
+    CHECK(!font->IsGlyphInFont(0x049B));
+    REQUIRE(app.launch(g_micro));
+    CHECK(font->Sources.Size == 1);  // nothing is loaded without a need
+    app.ui.launch(reinterpret_cast<const char*>(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ"));
+    REQUIRE(app.settle());
+    if (!has_font) {
+        std::printf("  skipped: this system has none of the fonts\n");
+        return;
+    }
+    for (const char32_t c : U"Дастурларқўғҳʻαβγ") {
+        CHECK(c == 0 || font->IsGlyphInFont(static_cast<ImWchar>(c)));
+    }
+    CHECK(font->IsGlyphInFont('A'));
+    app.ui.launch("\xFF\xD0");  // not valid text
+    REQUIRE(app.settle());
+    app.ui.launch(reinterpret_cast<const char*>(u8"/日本"));  // no font has it: still no crash
+    REQUIRE(app.settle());
+}
+
 // Every size, scale and mouse position must draw without an assertion or a crash.
 void test_scales_and_sizes() {
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
@@ -858,6 +889,7 @@ constexpr TestCase kTests[] = {
     {"flow_frames_are_cheap", test_flow_frames_are_cheap},
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
+    {"other_alphabets", test_other_alphabets},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 
