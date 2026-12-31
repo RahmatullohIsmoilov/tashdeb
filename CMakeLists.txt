@@ -90,7 +90,6 @@ if(UNIX)
   endif()
 endif()
 
-find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 
 # An object library, so an unresolved backend symbol fails the link right away.
@@ -163,7 +162,7 @@ if(TASHDEB_HAVE_LIBDECOR)
 endif()
 target_compile_definitions(tashdeb PRIVATE TASHDEB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(tashdeb PRIVATE
-  tashdeb_ui tashdeb_imgui SDL2::SDL2main SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
+  tashdeb_ui tashdeb_imgui SDL2::SDL2main SDL2::SDL2-static ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(tashdeb PRIVATE dbghelp)
 endif()
@@ -251,7 +250,7 @@ if(BUILD_TESTING)
   add_executable(test_app_ui tests/test_app_ui.cpp)
   tashdeb_warnings(test_app_ui)
   target_link_libraries(test_app_ui PRIVATE
-    tashdeb_ui tashdeb_imgui SDL2::SDL2-static OpenGL::GL ${CMAKE_DL_LIBS})
+    tashdeb_ui tashdeb_imgui SDL2::SDL2-static ${CMAKE_DL_LIBS})
   add_test(NAME app_ui
     COMMAND test_app_ui $<TARGET_FILE:target_micro> $<TARGET_FILE:target_edge>)
   set_tests_properties(app_ui PROPERTIES TIMEOUT 120 RUN_SERIAL ON)

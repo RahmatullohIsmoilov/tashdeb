@@ -408,12 +408,32 @@ void begin_frame(SDL_Window* window, bool after_idle) {
     ImGui::NewFrame();
 }
 
-void end_frame(SDL_Window* window) {
+// The few OpenGL functions used here. They are looked up while Tashdeb runs, because a
+// program that is linked to OpenGL does not even start where that library is missing.
+struct Gl {
+    decltype(&::glViewport) viewport = find<decltype(&::glViewport)>("glViewport");
+    decltype(&::glClearColor) clear_color = find<decltype(&::glClearColor)>("glClearColor");
+    decltype(&::glClear) clear = find<decltype(&::glClear)>("glClear");
+    decltype(&::glGetString) get_string = find<decltype(&::glGetString)>("glGetString");
+
+    [[nodiscard]] bool is_complete() const {
+        return viewport != nullptr && clear_color != nullptr && clear != nullptr &&
+               get_string != nullptr;
+    }
+
+private:
+    template <typename Function>
+    static Function find(const char* name) {
+        return reinterpret_cast<Function>(SDL_GL_GetProcAddress(name));
+    }
+};
+
+void end_frame(SDL_Window* window, const Gl& gl) {
     ImGui::Render();
     const ImVec2 size = ImGui::GetIO().DisplaySize;
-    glViewport(0, 0, static_cast<int>(size.x), static_cast<int>(size.y));
-    glClearColor(0x0B / 255.0F, 0x11 / 255.0F, 0x20 / 255.0F, 1.0F);
-    glClear(GL_COLOR_BUFFER_BIT);
+    gl.viewport(0, 0, static_cast<int>(size.x), static_cast<int>(size.y));
+    gl.clear_color(0x0B / 255.0F, 0x11 / 255.0F, 0x20 / 255.0F, 1.0F);
+    gl.clear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     SDL_GL_SwapWindow(window);
 }
@@ -437,14 +457,18 @@ int run(const Options& options) {
     if (!target.context) {
         return report_no_window();
     }
+    const Gl gl;  // needs the context
+    if (!gl.is_complete()) {
+        return report_no_window();
+    }
     SDL_Window* window = target.window.get();
     if (SDL_GL_SetSwapInterval(-1) != 0) {
         SDL_GL_SetSwapInterval(1);
     }
     const ImGuiSession imgui(target);
     std::printf("OpenGL %s on %s (%s)\n",
-                reinterpret_cast<const char*>(glGetString(GL_VERSION)),
-                reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
+                reinterpret_cast<const char*>(gl.get_string(GL_VERSION)),
+                reinterpret_cast<const char*>(gl.get_string(GL_RENDERER)),
                 SDL_GetCurrentVideoDriver());
     std::fflush(stdout);
 
@@ -508,7 +532,7 @@ int run(const Options& options) {
         ui.prepare_frame();
         begin_frame(window, std::exchange(was_idle, false));
         ui.draw();
-        end_frame(window);
+        end_frame(window, gl);
         if (const std::string picked = ui.take_picked_language(); !picked.empty()) {
             save_language(picked);
         }

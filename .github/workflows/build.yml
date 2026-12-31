@@ -64,6 +64,15 @@ jobs:
           echo "tashdeb: $size bytes, needs glibc" \
             "$(grep -ao 'GLIBC_2\.[0-9]*' build/tashdeb | sort -uV | tail -1)"
           test "$size" -lt 8000000
+          # Every other library, OpenGL too, must be found while Tashdeb runs. Linked, it
+          # would keep Tashdeb from starting on a system without it.
+          needed=$(objdump -p build/tashdeb | awk '$1 == "NEEDED" { print $2 }')
+          echo "$needed"
+          test -n "$needed"
+          if echo "$needed" | grep -vE '^(lib(c|m|dl|pthread|rt)|ld-linux-x86-64)\.so\.[0-9]+$'; then
+            echo "needs a library that is not part of glibc"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: tashdeb-linux-x86_64
