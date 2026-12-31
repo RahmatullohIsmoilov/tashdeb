@@ -16,6 +16,8 @@ Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilo
 .\tashdeb.exe --target .\target_micro.exe
 ```
 
+Before version 1.0, anything can change from one version to the next. The release notes say what changed.
+
 ## Build
 
 You need CMake 3.24+, Git and a C++20 compiler. SDL2, Dear ImGui and Zydis are downloaded and built for you.

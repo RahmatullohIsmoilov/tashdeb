@@ -120,5 +120,10 @@ jobs:
           version=$(tashdeb-linux-x86_64/tashdeb --version | head -1)
           test "$version" = "Tashdeb ${TAG#v}"  # the tag must match CMakeLists.txt
           sha256sum tashdeb-linux-x86_64.tar.gz tashdeb-windows-x64.zip > SHA256SUMS.txt
-          gh release create "$TAG" --verify-tag --title "$version" --generate-notes \
+          notes=""
+          case "$TAG" in
+            v0.*) notes="Before version 1.0, anything can change from one version to the next. The release notes say what changed." ;;
+          esac
+          # The list of changes follows below the notes.
+          gh release create "$TAG" --verify-tag --title "$version" --notes "$notes" --generate-notes \
             tashdeb-linux-x86_64.tar.gz tashdeb-windows-x64.zip SHA256SUMS.txt
