@@ -898,9 +898,17 @@ bool Win32Backend::start_process(const std::string& exe_path, const std::vector<
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION info{};
-    if (!::CreateProcessW(path.c_str(), command_line.data(), nullptr, nullptr, FALSE,
-                          DEBUG_ONLY_THIS_PROCESS, nullptr, nullptr, &startup, &info)) {
-        err = error_text("cannot run " + exe_path, ::GetLastError());
+    // Without this, Windows opens a message box for a file that is no program, and the call
+    // does not return until somebody closes it.
+    DWORD error_mode = 0;
+    ::SetThreadErrorMode(SEM_FAILCRITICALERRORS, &error_mode);
+    const BOOL is_started =
+        ::CreateProcessW(path.c_str(), command_line.data(), nullptr, nullptr, FALSE,
+                         DEBUG_ONLY_THIS_PROCESS, nullptr, nullptr, &startup, &info);
+    const DWORD error = ::GetLastError();
+    ::SetThreadErrorMode(error_mode, nullptr);
+    if (is_started == FALSE) {
+        err = error_text("cannot run " + exe_path, error);
         return false;
     }
     const UniqueHandle thread(info.hThread);

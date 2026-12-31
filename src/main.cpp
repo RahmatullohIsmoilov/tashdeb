@@ -31,6 +31,7 @@ namespace {
 constexpr int kWindowWidth = 1400;  // at 100% scale
 constexpr int kWindowHeight = 860;
 constexpr Uint64 kIdleAfterMs = 1000;
+constexpr Uint64 kRestAfterMs = 5000;
 
 struct Options {
     std::string target;
@@ -463,6 +464,7 @@ int run(const Options& options) {
     FramePacer pacer(window);
     Uint64 last_change = SDL_GetTicks64();
     bool was_idle = false;
+    bool is_resting = false;
     for (;;) {
         // With the target stopped, no animation and no input, every frame would be the same. Drawing
         // it again costs a lot where the CPU draws, as in most virtual machines.
@@ -471,6 +473,10 @@ int run(const Options& options) {
         } else if (SDL_GetTicks64() - last_change > kIdleAfterMs) {
             if (!std::exchange(was_idle, true)) {
                 release_unused_memory();
+            }
+            if (!is_resting && SDL_GetTicks64() - last_change > kRestAfterMs) {
+                is_resting = true;
+                hand_back_memory();
             }
             if (SDL_WaitEventTimeout(nullptr, 500) == 0) {
                 continue;
@@ -497,6 +503,7 @@ int run(const Options& options) {
         }
         if (was_idle) {
             pacer.restart();
+            is_resting = false;
         }
         ui.prepare_frame();
         begin_frame(window, std::exchange(was_idle, false));

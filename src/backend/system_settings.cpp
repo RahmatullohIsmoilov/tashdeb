@@ -70,4 +70,12 @@ void release_unused_memory() {
 #endif
 }
 
+void hand_back_memory() {
+#ifdef _WIN32
+    constexpr auto kAsLittleAsPossible = static_cast<SIZE_T>(-1);
+    (void)::SetProcessWorkingSetSize(::GetCurrentProcess(), kAsLittleAsPossible,
+                                     kAsLittleAsPossible);
+#endif
+}
+
 }  // namespace tashdeb

@@ -13,5 +13,8 @@ namespace tashdeb {
 // Gives memory back to the system that was freed but is still held for later, for example
 // after a large folder was shown. Takes a few milliseconds, so call it when nothing moves.
 void release_unused_memory();
+// Lets Windows use the memory for others that Tashdeb needed only to start or to draw. It
+// comes back by itself, page by page, when it is touched. Only for a longer rest.
+void hand_back_memory();
 
 }  // namespace tashdeb
