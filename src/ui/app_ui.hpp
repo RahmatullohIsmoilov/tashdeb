@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/debug_worker.hpp"
+#include "backend/folder_listing.hpp"
 #include "backend/target_view.hpp"
 #include "core/cpu_state.hpp"
 #include "core/decoder.hpp"
@@ -8,8 +9,10 @@
 #include "ui/bit_canvas.hpp"
 #include "ui/file_browser.hpp"
 #include "ui/font_fallback.hpp"
+#include "ui/language.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -71,9 +74,16 @@ public:
     [[nodiscard]] const BitCanvas& canvas() const noexcept { return canvas_; }
     [[nodiscard]] const FileBrowser& browser() const noexcept { return browser_; }
     [[nodiscard]] const char* path() const noexcept { return path_.data(); }
+    // What the path leads to. Empty while it is being typed or looked at.
+    [[nodiscard]] std::optional<PathKind> path_kind() const noexcept {
+        return path_state_ ? std::optional(path_state_->kind) : std::nullopt;
+    }
+    // Notices when the file at the path changes. Also for the time in which nothing is drawn.
+    // True if the window has to be drawn again.
+    [[nodiscard]] bool check_path();
     // True while the picture changes by itself, although the target stands still.
     [[nodiscard]] bool is_animating() const noexcept {
-        return canvas_.is_animating() || browser_.is_loading();
+        return canvas_.is_animating() || browser_.is_loading() || awaits_path_check();
     }
 
 private:
@@ -117,6 +127,12 @@ private:
     void draw_trigger_popup();
     void draw_language_choice();
     void draw_timeline_row();
+    // Looking at the same path again is not worth keeping the window awake.
+    [[nodiscard]] bool awaits_path_check() const noexcept {
+        return checked_path_[0] != '\0' && !path_state_;
+    }
+    [[nodiscard]] std::optional<Text> path_problem() const noexcept;
+    void draw_path_state() const;
     void draw_status_row();
     void draw_dock_space(float top);
     void draw_instruction_panel();
@@ -136,12 +152,20 @@ private:
     InstructionDecoder decoder_;
 
     std::array<char, FileBrowser::kPathSize> path_{};
+    std::array<char, FileBrowser::kPathSize> checked_path_{};  // the path that path_state_ is about
+    std::optional<PathState> path_state_;  // empty = still being typed or looked at
+    PathChecker path_checker_;
+    bool is_path_edited_ = false;       // the path field has the keyboard
+    bool is_network_path_ = false;
+    std::chrono::steady_clock::time_point path_check_start_;
+    std::chrono::steady_clock::time_point next_path_check_;
     FontFallback fonts_;
     FileBrowser browser_{fonts_};
     std::string next_language_ = "en";  // to be used from the next frame on
     std::string picked_language_;
     std::string message_;             // of the worker, in the chosen language
     decltype(WorkerStatus::message) message_source_{};
+    bool is_message_outdated_ = false;  // the file at the path has changed since the launch
     bool is_message_old_ = false;     // the language or the fonts changed
     std::string args_path_;  // the arguments belong to this program only
     std::vector<std::string> args_;

@@ -478,7 +478,7 @@ int run(const Options& options) {
                 is_resting = true;
                 hand_back_memory();
             }
-            if (SDL_WaitEventTimeout(nullptr, 500) == 0) {
+            if (SDL_WaitEventTimeout(nullptr, 500) == 0 && !ui.check_path()) {
                 continue;
             }
         }

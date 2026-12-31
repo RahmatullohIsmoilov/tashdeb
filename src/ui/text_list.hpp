@@ -46,6 +46,15 @@
     X(rule_rip_reached, 1) \
     X(enter_path, 0) \
     X(press_launch, 0) \
+    X(path_network, 0) \
+    X(path_checking, 0) \
+    X(path_missing, 0) \
+    X(path_folder, 0) \
+    X(path_other_file, 0) \
+    X(path_damaged, 0) \
+    X(path_no_loader, 0) \
+    X(path_busy, 0) \
+    X(path_unreachable, 0) \
     X(running, 0) \
     X(running_library, 0) \
     X(running_until, 1) \
@@ -136,7 +145,12 @@
     X(bit_now, 1) \
     X(click_bit, 0) \
     X(choose_program, 0) \
+    X(back, 0) \
+    X(back_tip, 0) \
+    X(forward, 0) \
+    X(forward_tip, 0) \
     X(up, 0) \
+    X(up_tip, 0) \
     X(home, 0) \
     X(drives, 0) \
     X(filter_hint, 0) \
@@ -155,6 +169,12 @@
     X(stopped_early, 1) \
     X(cannot_run, 2) \
     X(no_such_file, 0) \
+    X(is_a_folder, 0) \
+    X(in_use, 0) \
+    X(network_unreachable, 0) \
+    X(loader_missing, 0) \
+    X(library_missing, 0) \
+    X(library_failed, 0) \
     X(access_denied, 0) \
     X(not_a_program, 0) \
     X(needs_administrator, 0) \

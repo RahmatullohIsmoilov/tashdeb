@@ -72,4 +72,49 @@ private:
     std::shared_ptr<Request> request_;
 };
 
+// What a path leads to.
+enum class PathKind : std::uint8_t {
+    Unknown,      // only a launch can tell, for example because permission is missing
+    Program,
+    Missing,
+    Folder,
+    OtherFile,
+    Damaged,      // the end of the program is missing
+    NoLoader,     // it needs a program loader that is not installed (Linux)
+    Busy,         // another program does not let anybody read it (Windows)
+    Unreachable,  // the server does not answer (Windows)
+};
+
+struct PathState {
+    PathKind kind = PathKind::Unknown;
+    bool is_remote = false;  // looking at it means asking another computer
+};
+
+// A path that begins with two separators, as \\server\share does. Windows contacts that
+// computer as soon as anybody looks at the path, and may send it sign-in data. So nobody
+// should look while the name is half typed. Always false on Linux.
+[[nodiscard]] bool is_network_path(const std::string& path);
+
+// Looks at the file without starting it. May take long, as list_folder() may.
+[[nodiscard]] PathKind find_path_kind(const std::string& path);
+
+// Runs find_path_kind() on a thread of its own. No member function waits for the disk.
+class PathChecker {
+public:
+    // Replaces a request that is still running. False if too many of them still wait for a
+    // drive that does not answer: try again later.
+    [[nodiscard]] bool request(const std::string& path);
+    void cancel() noexcept { request_.reset(); }
+    [[nodiscard]] bool is_checking() const noexcept { return request_ != nullptr; }
+    // The answer, once, as soon as it is there.
+    [[nodiscard]] std::optional<PathState> take();
+
+private:
+    struct Request {
+        std::atomic<bool> done{false};
+        PathState state;  // belongs to the thread until `done` is set
+    };
+    std::shared_ptr<Request> request_;
+};
+
 }  // namespace tashdeb

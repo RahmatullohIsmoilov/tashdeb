@@ -59,6 +59,18 @@ rule_rip_reached = RIP reached {address}
 enter_path = Enter the path of a program and press Launch
 # When a path is filled in, but nothing runs yet.
 press_launch = Press Launch to start the program
+# About the path that is filled in. Shown before Launch is pressed.
+# For a path such as \\server\folder, while it is being typed.
+path_network = This is a network path. Click outside the field to check it.
+# Only appears when a drive or a server takes long to answer.
+path_checking = Looking for this path
+path_missing = There is no such file
+path_folder = This is a folder. Add the name of a program, or press ... to choose one.
+path_other_file = This file is not an x86_64 program for this system
+path_damaged = This program is damaged: the end of the file is missing
+path_no_loader = A file that this program needs to start is missing
+path_busy = Another program is using this file
+path_unreachable = This network path cannot be reached
 running = Running
 running_library = Running library code at full speed
 running_until = Running until: {condition}
@@ -167,10 +179,17 @@ click_bit = Click to run until this bit flips
 
 # ---- The window behind "..." ----
 choose_program = Choose a program
+# Back and forward through the folders that were open before. Keep the names of the keys.
+back = Back
+back_tip = Go back to the last folder (Alt+Left or Backspace)
+forward = Forward
+forward_tip = Go forward again (Alt+Right)
 up = Up
+up_tip = Go to the folder above (Alt+Up)
 home = Home
 drives = Drives
-filter_hint = Type a part of the name
+# The hint inside the search field. Keep Ctrl+F.
+filter_hint = Search in this folder (Ctrl+F)
 open = Open
 cancel = Cancel
 opening_folder = Opening the folder...
@@ -190,6 +209,12 @@ language_note = Volunteers translate Tashdeb. To add a language, see the folder\
 stopped_early = the program stopped before its entry point: {reason}
 cannot_run = cannot run {program}: {reason}
 no_such_file = there is no such file
+is_a_folder = it is a folder
+in_use = another program is using it
+network_unreachable = the network path cannot be reached
+loader_missing = a file that it needs to start is missing
+library_missing = a library that it needs is missing or does not fit
+library_failed = a library that it needs did not start
 access_denied = access was denied
 not_a_program = it is not a program for this system
 needs_administrator = it needs administrator rights
