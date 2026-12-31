@@ -1,0 +1,174 @@
+# English: every text of Tashdeb. Copy this file to translate it.
+# How that works: languages/README.md
+
+# The name of the language, in the language itself.
+language = English
+
+# ---- Top row ----
+path_hint = Path of the program to debug
+browse_tip = Choose a program from your folders
+launch = Launch
+stop = Stop
+arguments = Arguments:
+
+# ---- Buttons. Keep the names of the keys: F10, F9, Space ----
+step = Step (F10)
+step_tip = Run one instruction
+step_recorded_tip = Go one recorded step forward
+rewind = Rewind (F9)
+rewind_tip = Go one recorded step back. The program itself does not move.
+play = Play (Space)
+pause = Pause (Space)
+collapse_loop = Collapse Loop
+collapse_loop_tip = Run at full speed until the loop is done. Available on a jump back to\nthe start of a loop and on a REP instruction.
+# The two speed modes: slow, to watch every bit, and fast, as a heat map.
+microscope = Microscope
+burst_heat = Burst Heat
+steps_per_second = {speed} steps/s
+speed_tip = The requested speed
+bit_trigger = Bit-Trigger...
+user_code_only = User Code Only
+user_code_only_tip = Run library functions such as printf at full speed and stop right behind the\ncall. Switch it off to step through library code as well.
+timeline = Timeline
+timeline_position = after step {step}
+timeline_tip = Drag to go through the recorded steps. The right end is where the program is.
+
+# ---- The window behind "Bit-Trigger..." ----
+trigger_title = Run without animation and stop when
+condition = Condition
+bit_flips = Bit flips
+bit_is_one = Bit is 1
+bit_is_zero = Bit is 0
+flag_changes = Flag changes
+rip_reaches = RIP reaches address
+address = Address
+flag = Flag
+# A register of the processor, such as RAX.
+register_name = Register
+bit = Bit
+run_until_match = Run Until Match
+
+# What the trigger waits for, or what has happened. Part of running_until and trigger_matched.
+rule_bit_flipped = {register} bit {bit} flipped
+rule_bit_is_one = {register} bit {bit} is 1
+rule_bit_is_zero = {register} bit {bit} is 0
+rule_flag_changed = {flag} changed
+rule_rip_reached = RIP reached {address}
+
+# ---- Status line ----
+enter_path = Enter the path of a program and press Launch
+running = Running
+running_library = Running library code at full speed
+running_until = Running until: {condition}
+stopped = Stopped
+stopped_in_library = Stopped in library code. F10 runs back to the program.
+trigger_matched = Trigger matched: {condition}
+rewound = Rewound: after step {step} of {total}
+ended_with_code = The program ended with exit code {code}
+# The reason comes from the operating system or the debugger, and is not translated.
+ended = The program ended: {reason}
+steps = Steps {count}
+requested = Requested {speed} steps/s
+achieved = Achieved {speed} steps/s
+achieved_nothing = Achieved - steps/s
+frames_per_second = {count} FPS
+
+# ---- Titles of the panels ----
+instruction_panel = Instruction & Machine Bits
+canvas_panel = Bit Flow
+register_panel = Registers
+memory_panel = Memory Bus
+
+# ---- Panel "Instruction & Machine Bits" ----
+recorded_steps = Recorded steps (the code around them was not read)
+loop_mark = (loop)
+no_program = No program is loaded
+no_instruction = There is no valid instruction at RIP
+look_back = Press F9 to look back at the recorded steps
+library_from_here = Library code from here on, run at full speed
+full_speed_from_here = This entry is a run at full speed that starts here
+covers_iterations = This entry covers {count} iterations
+# Number of bytes. Part of reads, writes, reads_and_writes and the memory_write texts.
+one_byte = 1 byte
+many_bytes = {count} bytes
+reads = Reads {bytes} at {address}
+writes = Writes {bytes} at {address}
+reads_and_writes = Reads and writes {bytes} at {address}
+value_there = value there: {value}
+memory_untouched = Address {address}, memory is not touched
+many_addresses = Uses many addresses at once
+iterations_left = Iterations left: {count}
+iterations_left_down = Iterations left: {count}, addresses count down
+calls = Calls {address}
+returns_to = Returns to {address}
+jumps_to = Jumps to {address}
+does_not_jump = Does not jump to {address}
+enters_system = Enters the operating system
+
+# ---- Panel "Memory Bus" ----
+stack = Stack (RSP)
+operand = Instruction operand
+rewound_memory = Rewound: dim bytes are as they are now, not as they were
+no_memory_yet = No instruction has used memory yet
+
+# ---- Panel "Bit Flow". Space is short here: longer texts are cut off. ----
+last_step = Last step
+next_step = Next step
+going_back = Going back
+no_step_yet = No step yet. Press F10 to run one.
+# {what} is last_step, next_step or going_back.
+step_caption = {what}: {instruction}
+step_iterations = {what}: {instruction}, {count} iterations
+step_handler = {what}: a handler was entered
+skipped_library = Skipped library code from {from} to {to}
+ran_full_speed = Ran at full speed from {from} to {to}
+stage_fetch = 1 Fetch
+stage_operands = 2 Operands
+stage_writeback = 3 Writeback
+code_at_rip = Code at RIP {address}
+memory_read = Memory read {address}
+value_unknown = The value was not recorded
+more_sources = and {count} more
+decoder = Instruction decoder
+agu = AGU (addresses)
+memory_write_none = Memory write: none in this step
+memory_write = Memory write: {bytes} at {address}
+memory_write_unknown = Memory write: {bytes} at {address}, value not recorded
+memory_write_cut = Memory write: {bytes} at {address}, first 8 shown
+heat_title = How often each bit flips
+heat_low = never
+heat_high = every 10 steps or more often
+last_instruction = Last instruction
+bits_per_step = {count} bits per step
+
+# ---- When the mouse points at a bit ----
+bit_name = {register} bit {bit}
+flag_bit_name = {register} bit {bit} ({flag})
+bit_weight = Weight 2^{bit} = {value}
+flipped_once = Flipped 1 time since launch
+flipped_times = Flipped {count} times since launch
+last_step_bit = Last step: {before} before, {after} after
+next_step_bit = Next step: {before} before, {after} after
+bit_now = Now {value}
+click_bit = Click to run until this bit flips
+
+# ---- The window behind "..." ----
+choose_program = Choose a program
+up = Up
+home = Home
+drives = Drives
+filter_hint = Type a part of the name
+open = Open
+cancel = Cancel
+opening_folder = Opening the folder...
+no_access = You have no access to this folder
+unreadable = This folder cannot be read
+path_too_long = This path is too long
+no_match = Nothing here has this name
+empty_folder = No programs or folders here
+too_many_entries = Too many entries, some are not shown
+folders_and_programs = Folders and programs only
+
+# ---- Choice of the language ----
+language_button = Language
+language_note = Volunteers translate Tashdeb. To add a language, see the folder\n"languages" at github.com/RahmatullohIsmoilov/tashdeb

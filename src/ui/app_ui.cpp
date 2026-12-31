@@ -1,6 +1,7 @@
 #include "ui/app_ui.hpp"
 
 #include "ui/draw_util.hpp"
+#include "ui/language.hpp"
 #include "ui/safe_text.hpp"
 
 #include <imgui.h>
@@ -23,22 +24,19 @@ constexpr float kRegisterColumns = 25 + 71;  // name and hex value, then 64 bits
 constexpr float kHeadingSize = 1.25F;    // relative to kFontSize
 constexpr float kMagnifiedSize = 1.6F;
 
-constexpr const char* kInstructionWindow = "Instruction & Machine Bits";
-constexpr const char* kCanvasWindow = "Bit Flow";
-constexpr const char* kRegisterWindow = "Registers";
-constexpr const char* kMemoryWindow = "Memory Bus";
 constexpr const char* kTriggerPopup = "bit_trigger";
+constexpr const char* kLanguagePopup = "languages";
 
 struct ConditionName {
-    const char* name;
+    Text name;
     TriggerType type;
 };
 constexpr std::array<ConditionName, 5> kConditions = {
-    {{"Bit flips", TriggerType::BitFlips},
-     {"Bit is 1", TriggerType::BitEqualsOne},
-     {"Bit is 0", TriggerType::BitEqualsZero},
-     {"Flag changes", TriggerType::FlagChanged},
-     {"RIP reaches address", TriggerType::RipEquals}}};
+    {{Text::bit_flips, TriggerType::BitFlips},
+     {Text::bit_is_one, TriggerType::BitEqualsOne},
+     {Text::bit_is_zero, TriggerType::BitEqualsZero},
+     {Text::flag_changes, TriggerType::FlagChanged},
+     {Text::rip_reaches, TriggerType::RipEquals}}};
 
 void prepare_font() {
     for (const float size : {1.0F, kHeadingSize, kMagnifiedSize}) {
@@ -96,6 +94,12 @@ float button_width(const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2;
 }
 
+// Of a radio button or a checkbox.
+float choice_width(const char* label) {
+    return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+           ImGui::CalcTextSize(label, nullptr, true).x;
+}
+
 bool wrapping_button(const char* label, bool enabled, float width = 0) {
     same_line_if_fits(std::max(width, button_width(label)));
     ImGui::BeginDisabled(!enabled);
@@ -114,28 +118,21 @@ std::uint64_t value_mask(std::uint32_t size) {
     return size >= 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (size * 8)) - 1;
 }
 
-void format_rule(const BitTriggerRule& rule, std::span<char> out) {
+FilledText rule_text(const BitTriggerRule& rule) {
     const auto reg = static_cast<std::size_t>(rule.target_reg);
     const char* name = reg < kRegisterNames.size() ? kRegisterNames[reg] : "?";
     const int bit = rule.bit_index;
     switch (rule.type) {
-        case TriggerType::None: out[0] = '\0'; break;
-        case TriggerType::BitFlips:
-            std::snprintf(out.data(), out.size(), "%s bit %d flipped", name, bit);
-            break;
-        case TriggerType::BitEqualsOne:
-            std::snprintf(out.data(), out.size(), "%s bit %d is 1", name, bit);
-            break;
-        case TriggerType::BitEqualsZero:
-            std::snprintf(out.data(), out.size(), "%s bit %d is 0", name, bit);
-            break;
+        case TriggerType::BitFlips: return filled<Text::rule_bit_flipped>(name, bit);
+        case TriggerType::BitEqualsOne: return filled<Text::rule_bit_is_one>(name, bit);
+        case TriggerType::BitEqualsZero: return filled<Text::rule_bit_is_zero>(name, bit);
         case TriggerType::FlagChanged:
-            std::snprintf(out.data(), out.size(), "%s changed", flag_name(rule.bit_index));
-            break;
+            return filled<Text::rule_flag_changed>(flag_name(rule.bit_index));
         case TriggerType::RipEquals:
-            std::snprintf(out.data(), out.size(), "RIP reached 0x%" PRIx64, rule.target_rip);
-            break;
+            return filled<Text::rule_rip_reached>(TextValue::hex(rule.target_rip));
+        case TriggerType::None: break;
     }
+    return {};
 }
 
 // Writes the bytes of one recorded memory access over a window.
@@ -343,6 +340,8 @@ void AppUi::set_user_code_only(bool enabled) {
     user_code_only_ = enabled;
     worker_.set_user_code_only(enabled);
 }
+
+void AppUi::set_language(std::string code) { next_language_ = std::move(code); }
 
 void AppUi::handle_keys() {
     if (browser_.is_open()) {
@@ -598,6 +597,11 @@ void AppUi::list_history() {
 // ---------------------------------------------------------------------------
 
 void AppUi::prepare_frame() {
+    if (!next_language_.empty()) {
+        (void)use_language(std::exchange(next_language_, {}));
+        fonts_.need(language_letters());
+        fonts_.need(current_language().name);
+    }
     if (fonts_.load()) {
         prepared_font_size_ = 0;
     }
@@ -647,10 +651,11 @@ void AppUi::draw_ribbon() {
 
 void AppUi::draw_target_row() {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float buttons = button_width("...") + button_width("Launch") + button_width("Stop") +
+    const float buttons = button_width("...") + button_width(tr_label(Text::launch)) +
+                          button_width(tr_label(Text::stop)) +
                           spacing * 3;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons);
-    bool wants_launch = ImGui::InputTextWithHint("##path", "Path of the program to debug",
+    bool wants_launch = ImGui::InputTextWithHint("##path", tr(Text::path_hint),
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemEdited()) {
@@ -659,16 +664,16 @@ void AppUi::draw_target_row() {
     if (wrapping_button("...", true)) {
         browser_.open(path_.data());
     }
-    tooltip("Choose a program from your folders");
+    tooltip(tr(Text::browse_tip));
     if (const auto picked = browser_.draw()) {
         std::snprintf(path_.data(), path_.size(), "%s", picked->c_str());
     }
     const bool has_path = path_[0] != '\0';
-    wants_launch |= wrapping_button("Launch", has_path);
+    wants_launch |= wrapping_button(tr_label(Text::launch), has_path);
     const bool same_program = args_path_ == path_.data();
     if (same_program && !args_.empty() &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
-        ImGui::TextUnformatted("Arguments:");
+        ImGui::TextUnformatted(tr(Text::arguments));
         for (const std::string& arg : args_) {
             std::array<char, 128> safe;
             safe_text(arg, safe);
@@ -679,8 +684,8 @@ void AppUi::draw_target_row() {
     if (wants_launch && has_path) {
         launch(path_.data(), same_program ? args_ : std::vector<std::string>{});
     }
-    if (wrapping_button("Stop", status_.state == WorkerState::Stopped ||
-                                    status_.state == WorkerState::Running)) {
+    if (wrapping_button(tr_label(Text::stop), status_.state == WorkerState::Stopped ||
+                                                  status_.state == WorkerState::Running)) {
         stop();
     }
 }
@@ -688,19 +693,23 @@ void AppUi::draw_target_row() {
 void AppUi::draw_transport_row() {
     const bool can_step = cursor_ || is_live_and_stopped();
     ImGui::BeginDisabled(!can_step);
-    if (ImGui::Button("Step (F10)")) {
+    if (ImGui::Button(tr_label(Text::step))) {
         step();
     }
     ImGui::EndDisabled();
-    tooltip(cursor_ ? "Go one recorded step forward" : "Run one instruction");
-    if (wrapping_button("Rewind (F9)", !is_busy_ && cursor_.value_or(total_) > 0 &&
-                                           timeline_.at(cursor_.value_or(total_) - 1))) {
+    tooltip(tr(cursor_ ? Text::step_recorded_tip : Text::step_tip));
+    if (wrapping_button(tr_label(Text::rewind),
+                        !is_busy_ && cursor_.value_or(total_) > 0 &&
+                            timeline_.at(cursor_.value_or(total_) - 1))) {
         rewind();
     }
-    tooltip("Go one recorded step back. The program itself does not move.");
-    if (wrapping_button(is_busy_ ? "Pause (Space)###play" : "Play (Space)###play",
-                        is_busy_ || status_.state == WorkerState::Stopped,
-                        button_width("Pause (Space)"))) {
+    tooltip(tr(Text::rewind_tip));
+    // One button with two names, and as wide as the longer one.
+    std::array<char, kMaxTextSize + 16> play;
+    std::snprintf(play.data(), play.size(), "%s###play", tr(is_busy_ ? Text::pause : Text::play));
+    if (wrapping_button(play.data(), is_busy_ || status_.state == WorkerState::Stopped,
+                        std::max(button_width(tr_label(Text::pause)),
+                                 button_width(tr_label(Text::play))))) {
         toggle_play();
     }
     const bool collapsible = can_collapse();
@@ -708,29 +717,57 @@ void AppUi::draw_transport_row() {
         ImGui::PushStyleColor(ImGuiCol_Button, vec(rgb(0x155E75)));
         ImGui::PushStyleColor(ImGuiCol_Border, vec(color::kCyan));
     }
-    if (wrapping_button("Collapse Loop", collapsible)) {
+    if (wrapping_button(tr_label(Text::collapse_loop), collapsible)) {
         collapse_loop();
     }
     if (collapsible) {
         ImGui::PopStyleColor(2);
     }
-    tooltip("Run at full speed until the loop is done. Available on a jump back to\n"
-            "the start of a loop and on a REP instruction.");
+    tooltip(tr(Text::collapse_loop_tip));
 
     draw_speed_controls();
 
-    if (wrapping_button("Bit-Trigger...", status_.state == WorkerState::Stopped && !is_busy_)) {
+    if (wrapping_button(tr_label(Text::bit_trigger),
+                        status_.state == WorkerState::Stopped && !is_busy_)) {
         ImGui::OpenPopup(kTriggerPopup);
     }
     draw_trigger_popup();
 
-    same_line_if_fits(ImGui::GetFrameHeight() + ImGui::CalcTextSize("User Code Only").x +
-                      ImGui::GetStyle().ItemInnerSpacing.x);
-    if (bool enabled = user_code_only_; ImGui::Checkbox("User Code Only", &enabled)) {
+    same_line_if_fits(choice_width(tr_label(Text::user_code_only)));
+    if (bool enabled = user_code_only_;
+        ImGui::Checkbox(tr_label(Text::user_code_only), &enabled)) {
         set_user_code_only(enabled);
     }
-    tooltip("Run library functions such as printf at full speed and stop right behind the\n"
-            "call. Switch it off to step through library code as well.");
+    tooltip(tr(Text::user_code_only_tip));
+    draw_language_choice();
+}
+
+void AppUi::draw_language_choice() {
+    // The English word stays, for everyone who has picked a language they cannot read.
+    std::array<char, kMaxTextSize + 32> label;
+    const bool is_english = current_language().code == "en";
+    std::snprintf(label.data(), label.size(), is_english ? "%s###language" : "%s / Language###language",
+                  tr(Text::language_button));
+    if (wrapping_button(label.data(), true)) {
+        ImGui::OpenPopup(kLanguagePopup);
+        for (const Language& language : languages()) {
+            fonts_.need(language.name);
+        }
+    }
+    if (!ImGui::BeginPopup(kLanguagePopup)) {
+        return;
+    }
+    for (const Language& language : languages()) {
+        ImGui::PushID(language.code.c_str());
+        if (ImGui::Selectable(language.name.c_str(), language.code == current_language().code)) {
+            set_language(language.code);
+            picked_language_ = language.code;
+        }
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", tr(Text::language_note));
+    ImGui::EndPopup();
 }
 
 void AppUi::draw_timeline_row() {
@@ -741,47 +778,48 @@ void AppUi::draw_timeline_row() {
     const auto last = static_cast<double>(std::max<std::uint64_t>(total_, 1));
     auto position = static_cast<double>(cursor_.value_or(total_));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("Timeline");
+    ImGui::TextDisabled("%s", tr(Text::timeline));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
     ImGui::BeginDisabled(is_busy_ || total_ == 0);
     if (ImGui::SliderScalar("##timeline", ImGuiDataType_Double, &position, &first, &last,
-                            "after step %.0f",
+                            slider_format<Text::timeline_position>("%.0f").data(),
                             ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
         seek(static_cast<std::uint64_t>(position));
     }
     ImGui::EndDisabled();
     if (!ImGui::IsItemActive()) {
-        tooltip("Drag to go through the recorded steps. The right end is where the program is.");
+        tooltip(tr(Text::timeline_tip));
     }
 }
 
 void AppUi::draw_speed_controls() {
     const auto radio = [this](const char* label, SpeedMode wanted) {
-        same_line_if_fits(ImGui::GetFrameHeight() + ImGui::CalcTextSize(label).x +
-                          ImGui::GetStyle().ItemInnerSpacing.x);
+        same_line_if_fits(choice_width(label));
         if (ImGui::RadioButton(label, mode_ == wanted)) {
             set_mode(wanted);
         }
     };
-    radio("Microscope", SpeedMode::Microscope);
-    radio("Burst Heat", SpeedMode::Burst);
+    radio(tr_label(Text::microscope), SpeedMode::Microscope);
+    radio(tr_label(Text::burst_heat), SpeedMode::Burst);
 
     const float width = char_width() * 22;
     same_line_if_fits(width);
     ImGui::SetNextItemWidth(width);
     if (mode_ == SpeedMode::Microscope) {
-        ImGui::SliderFloat("##microscope_hz", &microscope_hz_, 0.5F, 10.0F, "%.1f steps/s",
+        ImGui::SliderFloat("##microscope_hz", &microscope_hz_, 0.5F, 10.0F,
+                           slider_format<Text::steps_per_second>("%.1f").data(),
                            ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
     } else {
-        ImGui::SliderFloat("##burst_hz", &burst_hz_, 100.0F, 5000.0F, "%.0f steps/s",
+        ImGui::SliderFloat("##burst_hz", &burst_hz_, 100.0F, 5000.0F,
+                           slider_format<Text::steps_per_second>("%.0f").data(),
                            ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
     }
     // Not while the slider moves: every new run starts with a step.
     if (ImGui::IsItemDeactivatedAfterEdit() && is_playing_) {
         start_run();
     }
-    tooltip("The requested speed");
+    tooltip(tr(Text::speed_tip));
 }
 
 void AppUi::draw_trigger_popup() {
@@ -789,12 +827,12 @@ void AppUi::draw_trigger_popup() {
         return;
     }
     const float width = char_width() * 26;
-    ImGui::TextUnformatted("Run without animation and stop when");
+    ImGui::TextUnformatted(tr(Text::trigger_title));
     const auto condition = std::ranges::find(kConditions, rule_.type, &ConditionName::type);
     ImGui::SetNextItemWidth(width);
-    if (ImGui::BeginCombo("Condition", condition->name)) {
+    if (ImGui::BeginCombo(tr_label(Text::condition), tr(condition->name))) {
         for (const ConditionName& item : kConditions) {
-            if (ImGui::Selectable(item.name, item.type == rule_.type)) {
+            if (ImGui::Selectable(tr_label(item.name), item.type == rule_.type)) {
                 rule_.type = item.type;
                 if (item.type == TriggerType::FlagChanged) {
                     rule_.bit_index = rflags_bit::ZF;
@@ -807,10 +845,10 @@ void AppUi::draw_trigger_popup() {
     }
     ImGui::SetNextItemWidth(width);
     if (rule_.type == TriggerType::RipEquals) {
-        ImGui::InputScalar("Address", ImGuiDataType_U64, &rule_.target_rip, nullptr, nullptr,
-                           "%" PRIx64, ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputScalar(tr_label(Text::address), ImGuiDataType_U64, &rule_.target_rip, nullptr,
+                           nullptr, "%" PRIx64, ImGuiInputTextFlags_CharsHexadecimal);
     } else if (rule_.type == TriggerType::FlagChanged) {
-        if (ImGui::BeginCombo("Flag", flag_name(rule_.bit_index))) {
+        if (ImGui::BeginCombo(tr_label(Text::flag), flag_name(rule_.bit_index))) {
             for (const FlagName& flag : kFlags) {
                 if (ImGui::Selectable(flag.name, flag.bit == rule_.bit_index)) {
                     rule_.bit_index = flag.bit;
@@ -820,7 +858,7 @@ void AppUi::draw_trigger_popup() {
         }
     } else {
         const auto selected = static_cast<std::size_t>(rule_.target_reg);
-        if (ImGui::BeginCombo("Register", kRegisterNames[selected])) {
+        if (ImGui::BeginCombo(tr_label(Text::register_name), kRegisterNames[selected])) {
             for (std::size_t i = 0; i < kRegisterNames.size(); ++i) {
                 if (ImGui::Selectable(kRegisterNames[i], i == selected)) {
                     rule_.target_reg = static_cast<RegisterId>(i);
@@ -831,10 +869,10 @@ void AppUi::draw_trigger_popup() {
         constexpr std::uint8_t kFirst = 0;
         constexpr std::uint8_t kLast = 63;
         ImGui::SetNextItemWidth(width);
-        ImGui::SliderScalar("Bit", ImGuiDataType_U8, &rule_.bit_index, &kFirst, &kLast, "%u",
-                            ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderScalar(tr_label(Text::bit), ImGuiDataType_U8, &rule_.bit_index, &kFirst,
+                            &kLast, "%u", ImGuiSliderFlags_AlwaysClamp);
     }
-    if (ImGui::Button("Run Until Match", {width, 0})) {
+    if (ImGui::Button(tr_label(Text::run_until_match), {width, 0})) {
         run_until_match(rule_);
         ImGui::CloseCurrentPopup();
     }
@@ -842,90 +880,76 @@ void AppUi::draw_trigger_popup() {
 }
 
 void AppUi::draw_status_row() {
-    std::array<char, 256> text{};
-    ImU32 text_color = color::kMuted;
-    const char* message = status_.message.data();
-    const auto print = [&](ImU32 wanted, const char* format, auto... values) {
-        text_color = wanted;
-        std::snprintf(text.data(), text.size(), format, values...);
-    };
+    // The message can hold the path of the program.
+    std::array<char, 256> message;
+    fonts_.need({message.data(), safe_text(status_.message.data(), message)});
     const bool has_message = message[0] != '\0';
     const StopReason reason = status_.last_stop ? status_.last_stop->reason : StopReason::Paused;
+    const auto show = [](ImU32 text_color, const char* text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, text_color);
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+    };
     if (cursor_) {
-        print(color::kAmber, "Rewound: after step %" PRIu64 " of %" PRIu64, *cursor_, total_);
+        show(color::kAmber, filled<Text::rewound>(*cursor_, total_).data());
     } else {
         switch (status_.state) {
             case WorkerState::NoTarget:
-                if (has_message) {
-                    print(color::kRed, "%s", message);
-                } else {
-                    print(color::kMuted, "%s", "Enter the path of a program and press Launch");
-                }
+                show(has_message ? color::kRed : color::kMuted,
+                     has_message ? message.data() : tr(Text::enter_path));
                 break;
             case WorkerState::Running:
                 if (awaits_trigger_) {
-                    std::array<char, 64> rule{};
-                    format_rule(active_rule_, rule);
-                    print(color::kGreen, "Running until: %s", rule.data());
-                } else if (seconds_in_library_ > 0.3F) {
-                    print(color::kGreen, "%s", "Running library code at full speed");
+                    show(color::kGreen,
+                         filled<Text::running_until>(rule_text(active_rule_).data()).data());
                 } else {
-                    print(color::kGreen, "%s", "Running");
+                    show(color::kGreen,
+                         tr(seconds_in_library_ > 0.3F ? Text::running_library : Text::running));
                 }
                 break;
             case WorkerState::Stopped:
                 if (status_.trigger_fired) {
-                    std::array<char, 64> rule{};
-                    format_rule(active_rule_, rule);
-                    print(color::kAmber, "Trigger matched: %s", rule.data());
+                    show(color::kAmber,
+                         filled<Text::trigger_matched>(rule_text(active_rule_).data()).data());
                 } else if (has_message && reason != StopReason::Paused) {
-                    print(color::kRed, "%s", message);
-                } else if (const auto [first, last] = status_.user_code_range;
-                           user_code_only_ && first < last &&
-                           (status_.registers.rip < first || status_.registers.rip >= last)) {
-                    print(color::kCyan, "%s", "Stopped in library code. F10 runs back to the program.");
+                    show(color::kRed, message.data());
                 } else {
-                    print(color::kCyan, "%s", "Stopped");
+                    const auto [first, last] = status_.user_code_range;
+                    const std::uint64_t rip = status_.registers.rip;
+                    const bool in_library =
+                        user_code_only_ && first < last && (rip < first || rip >= last);
+                    show(color::kCyan, tr(in_library ? Text::stopped_in_library : Text::stopped));
                 }
                 break;
             case WorkerState::Exited:
-                if (reason == StopReason::TargetExited) {
-                    print(color::kMuted, "The program ended with exit code %" PRId64,
-                          status_.last_stop->code);
-                } else {
-                    print(color::kMuted, "The program ended: %s", message);
-                }
+                show(color::kMuted, reason == StopReason::TargetExited
+                                        ? filled<Text::ended_with_code>(
+                                              std::int64_t{status_.last_stop->code}).data()
+                                        : filled<Text::ended>(message.data()).data());
                 break;
         }
     }
-    std::array<char, 256> safe;  // a message can hold the path of the program
-    fonts_.need({safe.data(), safe_text(text.data(), safe)});
-    ImGui::PushStyleColor(ImGuiCol_Text, text_color);
-    ImGui::TextUnformatted(safe.data());
-    ImGui::PopStyleColor();
 
-    const auto add = [&](ImU32 wanted, const char* format, auto... values) {
-        std::snprintf(text.data(), text.size(), format, values...);
-        same_line_if_fits(ImGui::CalcTextSize(text.data()).x + char_width() * 2);
+    const auto add = [&](ImU32 text_color, const char* text) {
+        same_line_if_fits(ImGui::CalcTextSize(text).x + char_width() * 2);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + char_width() * 2);
-        ImGui::PushStyleColor(ImGuiCol_Text, wanted);
-        ImGui::TextUnformatted(text.data());
-        ImGui::PopStyleColor();
+        show(text_color, text);
     };
-    add(color::kMuted, "Steps %" PRIu64, status_.steps);
+    add(color::kMuted, filled<Text::steps>(status_.steps).data());
     if (mode_ == SpeedMode::Burst) {
-        add(color::kMuted, "Requested %.0f steps/s", static_cast<double>(burst_hz_));
+        add(color::kMuted, filled<Text::requested>(TextValue(double{burst_hz_}, 0)).data());
     }
     const double achieved = status_.steps_per_second;
     if (achieved > 0) {
         const bool is_late = is_playing_ && mode_ == SpeedMode::Burst &&
                              achieved < static_cast<double>(burst_hz_) * 0.9;
         add(is_late ? color::kAmber : color::kText,
-            achieved < 100 ? "Achieved %.1f steps/s" : "Achieved %.0f steps/s", achieved);
+            filled<Text::achieved>(TextValue(achieved, achieved < 100 ? 1 : 0)).data());
     } else if (mode_ == SpeedMode::Burst) {
-        add(color::kMuted, "%s", "Achieved - steps/s");
+        add(color::kMuted, tr(Text::achieved_nothing));
     }
-    add(color::kMuted, "%.0f FPS", static_cast<double>(ImGui::GetIO().Framerate));
+    add(color::kMuted,
+        filled<Text::frames_per_second>(TextValue(double{ImGui::GetIO().Framerate}, 0)).data());
 }
 
 void AppUi::draw_dock_space(float top) {
@@ -949,10 +973,10 @@ void AppUi::draw_dock_space(float top) {
         ImGuiID left = 0;
         ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.34F, &bottom, &center);
         ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.28F, &left, &center);
-        ImGui::DockBuilderDockWindow(kInstructionWindow, left);
-        ImGui::DockBuilderDockWindow(kCanvasWindow, center);
-        ImGui::DockBuilderDockWindow(kRegisterWindow, center);
-        ImGui::DockBuilderDockWindow(kMemoryWindow, bottom);
+        ImGui::DockBuilderDockWindow(tr_label(Text::instruction_panel), left);
+        ImGui::DockBuilderDockWindow(tr_label(Text::canvas_panel), center);
+        ImGui::DockBuilderDockWindow(tr_label(Text::register_panel), center);
+        ImGui::DockBuilderDockWindow(tr_label(Text::memory_panel), bottom);
         ImGui::DockBuilderFinish(root);
     }
     ImGui::DockSpace(root);
@@ -964,7 +988,7 @@ void AppUi::draw_dock_space(float top) {
 // ---------------------------------------------------------------------------
 
 void AppUi::draw_instruction_panel() {
-    if (ImGui::Begin(kInstructionWindow, nullptr, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(tr_label(Text::instruction_panel), nullptr, ImGuiWindowFlags_NoCollapse)) {
         reserve_text(200);  // no text, but the scrollbars of both parts are drawn here
         draw_listing(ImGui::GetContentRegionAvail().y * 0.45F);
         ImGui::Separator();
@@ -979,7 +1003,7 @@ void AppUi::draw_instruction_panel() {
 
 void AppUi::draw_listing(float height) {
     if (listing_.is_history) {
-        ImGui::TextDisabled("Recorded steps (the code around them was not read)");
+        ImGui::TextDisabled("%s", tr(Text::recorded_steps));
         height -= ImGui::GetTextLineHeightWithSpacing();
     }
     if (ImGui::BeginChild("listing", {0, height})) {
@@ -1024,7 +1048,7 @@ void AppUi::draw_listing(float height) {
                 if (row.is_loop_branch) {
                     const float x = at.x + advance * (17.0F + static_cast<float>(
                                                                   std::strlen(row.text.data())));
-                    text_at({x, at.y}, color::kAmber, "(loop)");
+                    text_at({x, at.y}, color::kAmber, tr(Text::loop_mark));
                 }
                 ImGui::Dummy({width, row_height - ImGui::GetStyle().ItemSpacing.y});
             }
@@ -1038,10 +1062,10 @@ void AppUi::draw_machine_bits() {
     if (!instruction_) {
         const bool has_state = status_.state == WorkerState::Stopped ||
                                status_.state == WorkerState::Running;
-        ImGui::TextDisabled("%s", has_state ? "There is no valid instruction at RIP"
-                                  : status_.state == WorkerState::Exited && total_ > 0
-                                      ? "Press F9 to look back at the recorded steps"
-                                      : "No program is loaded");
+        ImGui::TextDisabled("%s", tr(has_state ? Text::no_instruction
+                                     : status_.state == WorkerState::Exited && total_ > 0
+                                         ? Text::look_back
+                                         : Text::no_program));
         return;
     }
     const DecodedInstruction& instruction = *instruction_;
@@ -1096,53 +1120,58 @@ void AppUi::draw_machine_bits() {
 
 void AppUi::draw_operand_notes() const {
     const DecodedInstruction& instruction = *instruction_;
+    const auto show = [](const FilledText& text) { ImGui::TextUnformatted(text.data()); };
+    ImGui::PushStyleColor(ImGuiCol_Text, color::kAmber);
     if (shown_.is_library_run) {
-        ImGui::TextColored(vec(color::kAmber), "Library code from here on, run at full speed");
+        ImGui::TextUnformatted(tr(Text::library_from_here));
     } else if (shown_.is_native_run) {
-        ImGui::TextColored(vec(color::kAmber),
-                           "This entry is a run at full speed that starts here");
+        ImGui::TextUnformatted(tr(Text::full_speed_from_here));
     } else if (shown_.rep_count > 1) {
-        ImGui::TextColored(vec(color::kAmber), "This entry covers %" PRIu64 " iterations",
-                           shown_.rep_count);
+        show(filled<Text::covers_iterations>(shown_.rep_count));
     }
+    ImGui::PopStyleColor();
     for (const MemoryOperand& operand : instruction.memory_operands()) {
         if (!operand.address_known) {
-            ImGui::TextUnformatted("Uses many addresses at once");
+            ImGui::TextUnformatted(tr(Text::many_addresses));
             continue;
         }
-        const char* verb = operand.is_read && operand.is_write ? "Reads and writes"
-                           : operand.is_read                   ? "Reads"
-                           : operand.is_write                  ? "Writes"
-                                                               : nullptr;
-        if (verb == nullptr) {
-            ImGui::Text("Address 0x%" PRIx64 ", memory is not touched",
-                        operand.effective_address);
-            continue;
+        const TextValue address = TextValue::hex(operand.effective_address);
+        const FilledText bytes = byte_count(operand.size);
+        if (operand.is_read && operand.is_write) {
+            show(filled<Text::reads_and_writes>(bytes.data(), address));
+        } else if (operand.is_read) {
+            show(filled<Text::reads>(bytes.data(), address));
+        } else if (operand.is_write) {
+            show(filled<Text::writes>(bytes.data(), address));
+        } else {
+            show(filled<Text::memory_untouched>(address));
         }
-        ImGui::Text("%s %u byte%s at 0x%" PRIx64, verb, operand.size,
-                    operand.size == 1 ? "" : "s", operand.effective_address);
         if (operand.is_read && shown_.mem_read_addr == operand.effective_address &&
             operand.size <= 8) {
-            ImGui::Text("  value there: 0x%" PRIx64,
-                        shown_.mem_read_val & value_mask(operand.size));
+            const float indent = char_width() * 2;
+            ImGui::Indent(indent);
+            show(filled<Text::value_there>(
+                TextValue::hex(shown_.mem_read_val & value_mask(operand.size))));
+            ImGui::Unindent(indent);
         }
     }
     if (instruction.is_rep) {
-        ImGui::Text("Iterations left: %" PRIu64 "%s", instruction.rep_remaining,
-                    instruction.string_backward ? ", addresses count down" : "");
+        show(instruction.string_backward
+                 ? filled<Text::iterations_left_down>(instruction.rep_remaining)
+                 : filled<Text::iterations_left>(instruction.rep_remaining));
     }
     if (instruction.is_branch || instruction.is_call || instruction.is_return) {
-        const char* kind = instruction.is_call     ? "Calls"
-                           : instruction.is_return ? "Returns to"
-                                                   : "Jumps to";
+        const TextValue target = TextValue::hex(instruction.branch_target);
         if (!instruction.branch_taken) {
-            ImGui::Text("Does not jump to 0x%" PRIx64, instruction.branch_target);
+            show(filled<Text::does_not_jump>(target));
         } else if (instruction.branch_target != 0) {
-            ImGui::Text("%s 0x%" PRIx64, kind, instruction.branch_target);
+            show(instruction.is_call     ? filled<Text::calls>(target)
+                 : instruction.is_return ? filled<Text::returns_to>(target)
+                                         : filled<Text::jumps_to>(target));
         }
     }
     if (instruction.is_syscall) {
-        ImGui::TextUnformatted("Enters the operating system");
+        ImGui::TextUnformatted(tr(Text::enters_system));
     }
 }
 
@@ -1177,7 +1206,7 @@ BitCanvas::Frame AppUi::canvas_frame() const noexcept {
 }
 
 void AppUi::draw_canvas_panel() {
-    if (ImGui::Begin(kCanvasWindow, nullptr,
+    if (ImGui::Begin(tr_label(Text::canvas_panel), nullptr,
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
         if (const auto bit = canvas_.draw(canvas_frame())) {
             rule_ = {TriggerType::BitFlips, bit->reg, bit->bit, rule_.target_rip};
@@ -1192,7 +1221,7 @@ void AppUi::draw_canvas_panel() {
 // ---------------------------------------------------------------------------
 
 void AppUi::draw_register_panel() {
-    if (ImGui::Begin(kRegisterWindow, nullptr,
+    if (ImGui::Begin(tr_label(Text::register_panel), nullptr,
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
         reserve_text(2500);
         const float advance = char_width();
@@ -1229,17 +1258,17 @@ void AppUi::draw_register_panel() {
 }
 
 void AppUi::draw_memory_panel() {
-    if (!ImGui::Begin(kMemoryWindow, nullptr,
+    if (!ImGui::Begin(tr_label(Text::memory_panel), nullptr,
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::End();
         return;
     }
     reserve_text(2000);
-    if (ImGui::RadioButton("Stack (RSP)", !memory_shows_operand_)) {
+    if (ImGui::RadioButton(tr_label(Text::stack), !memory_shows_operand_)) {
         memory_shows_operand_ = false;
     }
     ImGui::SameLine();
-    if (ImGui::RadioButton("Instruction operand", memory_shows_operand_)) {
+    if (ImGui::RadioButton(tr_label(Text::operand), memory_shows_operand_)) {
         memory_shows_operand_ = true;
     }
     ByteChanges shown = memory_shows_operand_ ? operand_changes_ : stack_changes_;
@@ -1247,8 +1276,7 @@ void AppUi::draw_memory_panel() {
     std::uint64_t recorded = 0;  // bit i: the recording knows byte i at the shown position
     if (cursor_) {
         ImGui::SameLine();
-        ImGui::TextColored(vec(color::kAmber),
-                           "Rewound: dim bytes are as they are now, not as they were");
+        ImGui::TextColored(vec(color::kAmber), "%s", tr(Text::rewound_memory));
         const std::uint64_t old_base = window.base;
         if (!memory_shows_operand_) {
             window.pin(shown_.prev_regs.get(RegisterId::RSP), 8);
@@ -1291,9 +1319,8 @@ void AppUi::draw_memory_panel() {
         window.readable |= recorded;
     }
     if (window.pinned_size == 0) {
-        ImGui::TextDisabled("%s", memory_shows_operand_
-                                      ? "No instruction has used memory yet"
-                                      : "No program is loaded");
+        ImGui::TextDisabled(
+            "%s", tr(memory_shows_operand_ ? Text::no_memory_yet : Text::no_program));
         ImGui::End();
         return;
     }

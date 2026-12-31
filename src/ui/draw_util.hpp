@@ -3,6 +3,7 @@
 // Colors, names and small drawing helpers shared by the panels and the bit canvas.
 #include "core/cpu_state.hpp"
 #include "core/decoder.hpp"
+#include "ui/language.hpp"
 
 #include <imgui.h>
 
@@ -102,6 +103,11 @@ inline float char_width() { return ImGui::CalcTextSize("0000000000000000").x / 1
 inline void text_at(ImVec2 position, ImU32 text_color, const char* begin,
                     const char* end = nullptr) {
     ImGui::GetWindowDrawList()->AddText(position, text_color, begin, end);
+}
+
+// "1 byte" or "8 bytes".
+inline FilledText byte_count(std::uint32_t size) {
+    return size == 1 ? filled<Text::one_byte>() : filled<Text::many_bytes>(size);
 }
 
 inline const char* flag_name(std::uint8_t bit) {
