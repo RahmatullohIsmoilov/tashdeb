@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ['v*']  # also publishes a release
   pull_request:
     branches: [main]
 
@@ -31,6 +32,40 @@ jobs:
       - name: Stepping speed of this runner
         run: ./build/bench_step ./build/target_micro 2
 
+  # Built on an older system, because a program needs at least the glibc it was built with.
+  linux-package:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:12
+      options: --cap-add SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Install tools and display headers
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build \
+            pkg-config libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libwayland-dev wayland-protocols libxkbcommon-dev \
+            libdecor-0-dev
+      - uses: actions/checkout@v4
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+      - name: Package
+        run: |
+          mkdir -p dist/tashdeb-linux-x86_64
+          cp build/tashdeb build/target_micro LICENSE THIRD_PARTY_NOTICES.md README.md \
+            dist/tashdeb-linux-x86_64/
+          tar -czf tashdeb-linux-x86_64.tar.gz -C dist tashdeb-linux-x86_64
+          size=$(stat -c %s build/tashdeb)
+          echo "tashdeb: $size bytes, needs glibc" \
+            "$(grep -ao 'GLIBC_2\.[0-9]*' build/tashdeb | sort -uV | tail -1)"
+          test "$size" -lt 8000000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tashdeb-linux-x86_64
+          path: tashdeb-linux-x86_64.tar.gz
+          if-no-files-found: error
+
   windows:
     runs-on: windows-latest
     steps:
@@ -40,3 +75,47 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - name: Stepping speed of this runner
         run: .\build\Release\bench_step.exe .\build\Release\target_micro.exe 2
+      - name: Package
+        shell: pwsh
+        run: |
+          $exe = Get-Item build/Release/tashdeb.exe
+          "tashdeb.exe: $($exe.Length) bytes"
+          if ($exe.Length -ge 8000000) { throw "tashdeb.exe is too large" }
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -products * -find 'VC\Tools\MSVC\**\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
+          $needed = & $dumpbin /nologo /dependents $exe | Select-String '\.dll'
+          $needed
+          if (-not $needed) { throw "cannot list the DLLs" }
+          if ($needed -match 'vcruntime|msvcp|ucrtbase|api-ms') { throw "needs the Visual C++ runtime" }
+          New-Item -ItemType Directory -Force dist/tashdeb-windows-x64 | Out-Null
+          Copy-Item $exe, build/Release/target_micro.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md `
+            dist/tashdeb-windows-x64/
+          Compress-Archive -Path dist/tashdeb-windows-x64 -DestinationPath tashdeb-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tashdeb-windows-x64
+          path: tashdeb-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, linux-package, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          tar -xzf tashdeb-linux-x86_64.tar.gz
+          version=$(tashdeb-linux-x86_64/tashdeb --version | head -1)
+          test "$version" = "Tashdeb ${TAG#v}"  # the tag must match CMakeLists.txt
+          sha256sum tashdeb-linux-x86_64.tar.gz tashdeb-windows-x64.zip > SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --title "$version" --generate-notes \
+            tashdeb-linux-x86_64.tar.gz tashdeb-windows-x64.zip SHA256SUMS.txt

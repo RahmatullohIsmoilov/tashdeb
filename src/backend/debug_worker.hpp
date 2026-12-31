@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/debug_backend.hpp"
+#include "backend/library_exit.hpp"
 #include "backend/step_recorder.hpp"
 #include "backend/target_view.hpp"
 #include "core/cpu_state.hpp"
@@ -35,6 +36,7 @@ enum class WorkerState : std::uint8_t {
 struct WorkerStatus {
     WorkerState state = WorkerState::NoTarget;
     bool trigger_fired = false;    // the last RunUntilTrigger ended on its rule
+    bool is_in_library = false;    // library code runs at native speed (User Code Only)
     std::optional<StopInfo> last_stop{};  // set if the last command ended on anything but a step
     double steps_per_second = 0;   // measured, never the requested rate; 0 = not yet
     std::uint64_t steps = 0;       // since launch; every REP iteration stepped counts
@@ -71,6 +73,11 @@ public:
     // Give it the fallthrough_addr of a backward branch, or of a REP instruction, which
     // is then recorded as one entry with its real rep_count.
     void collapse_loop(std::uint64_t loop_exit_addr);
+
+    // While this is on, stepping never goes through library code. A step that enters it
+    // is followed by a run at native speed back to the program, recorded as one entry
+    // with is_library_run set. May be changed at any time, also in the middle of a run.
+    void set_user_code_only(bool enabled) noexcept { user_code_only_ = enabled; }
 
     [[nodiscard]] WorkerStatus status() const;
     // Copies the newest view of the target if it is not the one in out already, and
@@ -114,6 +121,18 @@ private:
     void execute(IDebugBackend& backend, const RunUntilTrigger& command);
     void execute(IDebugBackend& backend, const CollapseLoop& command);
 
+    // What a command does with the steps it takes.
+    struct Recording {
+        bool merge_rep = false;
+        const BitTriggerRule* rule = nullptr;
+        StepSnapshot entry{};  // the newest timeline entry of this command
+        bool matched = false;  // the rule fired
+    };
+    // One step, and the way back if it led into a library. False if the run is over.
+    [[nodiscard]] bool advance(IDebugBackend& backend, Recording& recording);
+    [[nodiscard]] bool leave_library(IDebugBackend& backend, const RegisterSet& registers,
+                                     Recording& recording);
+    [[nodiscard]] bool must_skip(const IDebugBackend& backend, std::uint64_t rip) const;
     [[nodiscard]] bool step(IDebugBackend& backend, StepSnapshot& snapshot);
     void record_merged(const StepSnapshot& snapshot, StepSnapshot& entry);
     void run_to(IDebugBackend& backend, const RunRequest& request, bool is_trigger);
@@ -135,6 +154,7 @@ private:
 
     std::atomic<bool> pause_flag_{false};
     std::atomic<bool> has_queued_{false};
+    std::atomic<bool> user_code_only_{false};
 
     // Used by the worker thread only.
     StepRecorder recorder_;

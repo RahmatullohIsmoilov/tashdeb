@@ -53,8 +53,9 @@ struct EdgeTable {
     std::uint64_t exit_inside = 0, before_sort = 0, after_sort = 0, shared = 0, jump_out = 0;
     std::uint64_t riprel = 0, tls = 0, rep_movsb = 0, repe_cmpsb = 0, crash = 0, spin = 0;
     std::uint64_t block = 0, shared_calls = 0, global = 0, flags = 0, syscall = 0;
+    std::uint64_t library = 0, crash_inside = 0;
 };
-static_assert(sizeof(EdgeTable) == 16 + 16 * 8);
+static_assert(sizeof(EdgeTable) == 16 + 18 * 8);
 
 #if defined(_WIN32)
 constexpr RegisterId kFirstArgument = RegisterId::RCX;
@@ -90,7 +91,7 @@ std::optional<EdgeTable> find_table(const IDebugBackend& backend) {
             if (std::memcmp(page.data() + i, "td_edge_", 8) == 0) {
                 const auto table = peek<EdgeTable>(backend, addr + i);
                 // Skip copies of the text that carry no addresses.
-                if (table && std::memcmp(table->magic.data(), "td_edge_table_1", 16) == 0 &&
+                if (table && std::memcmp(table->magic.data(), "td_edge_table_2", 16) == 0 &&
                     table->spin >= first && table->spin < last) {
                     return table;
                 }
@@ -581,6 +582,31 @@ void test_pause_blocked_target() {
     CHECK(!s.backend->is_running());
 }
 
+// Without an address nothing is written into the program, and it runs to its end.
+void test_run_to_end() {
+    EdgeSession s;
+    REQUIRE(s.start("exit"));
+    RunRequest request;
+    request.to_end = true;
+    CHECK(s.backend->run_until_address(request, s.snapshot, s.err) == StopReason::TargetExited);
+    CHECK(s.backend->last_stop().code == 7);
+
+    REQUIRE(s.start("spin"));
+    {
+        const DelayedPause pause(*s.backend, 100ms);
+        CHECK(s.backend->run_until_address(request, s.snapshot, s.err) == StopReason::Paused);
+    }
+    CHECK(read_code(*s.backend) == s.code);
+
+    // A crash inside a skipped library function must not leave the breakpoint behind.
+    REQUIRE(s.start("inside"));
+    REQUIRE(s.run_to(s.at.crash_inside) == StopReason::BreakpointHit);
+    CHECK(s.run_to_return() == StopReason::Exception);
+    CHECK(s.rip() < s.backend->user_code_range().first ||
+          s.rip() >= s.backend->user_code_range().second);
+    CHECK(read_code(*s.backend) == s.code);
+}
+
 // ---------------------------------------------------------------------------
 // StepRecorder and the decoder, against the real CPU
 // ---------------------------------------------------------------------------
@@ -865,6 +891,145 @@ void test_worker_rep() {
     }
 }
 
+bool is_inside(std::pair<std::uint64_t, std::uint64_t> range, std::uint64_t addr) {
+    return addr >= range.first && addr < range.second;
+}
+
+std::vector<StepSnapshot> recorded(const TraceTimeline& timeline) {
+    std::vector<StepSnapshot> steps(timeline.size());
+    timeline.copy_latest(steps);
+    return steps;
+}
+
+// The address of a function of target_edge, in the process that this worker runs.
+std::uint64_t in_worker(const DebugWorker& worker, const EdgeSession& probe,
+                        std::uint64_t function) {
+    return function - probe.backend->user_code_range().first +
+           worker.status().user_code_range.first;
+}
+
+void test_user_code_only() {
+    EdgeSession probe;
+    REQUIRE(probe.start("library"));
+    // From the first instruction to the end of the process.
+    for (const char* scenario : {"library", "recurse", "exit", "rep", "threads"}) {
+        TraceTimeline timeline(200'000);
+        DebugWorker worker(timeline);
+        worker.set_user_code_only(true);
+        worker.launch(g_edge, {scenario});
+        worker.run_burst(0);
+        REQUIRE(wait_idle(worker));
+        const auto status = worker.status();
+        CHECK(status.state == WorkerState::Exited);
+        CHECK(!status.is_in_library);
+        CHECK(status.last_stop && status.last_stop->reason == StopReason::TargetExited);
+        CHECK(status.last_stop && status.last_stop->code == (scenario[0] == 'e' ? 7 : 0));
+        const auto range = status.user_code_range;
+        const auto steps = recorded(timeline);
+        CHECK(!steps.empty() && steps.size() == timeline.total_pushed());
+        const std::uint64_t function = in_worker(worker, probe, probe.at.library);
+        int skipped = 0, lost = 0, inside_function = 0;
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            const StepSnapshot& step = steps[i];
+            if (step.is_library_run) {
+                ++skipped;
+                CHECK(is_inside(range, step.curr_regs.rip));
+                inside_function += step.curr_regs.rip - function < 0x80 ? 1 : 0;
+            } else {
+                CHECK(is_inside(range, step.prev_regs.rip));  // nothing of the library
+            }
+            lost += i > 0 && steps[i - 1].curr_regs != step.prev_regs ? 1 : 0;
+        }
+        CHECK(lost == 0);  // the recording has no gaps
+        CHECK(skipped > 0);
+        if (scenario[0] == 'l') {
+            CHECK(inside_function == 3);  // back behind each printf
+        }
+        std::printf("  %s: %zu entries, %d of them library calls\n", scenario, steps.size(), skipped);
+    }
+}
+
+void test_user_code_only_steps() {
+    EdgeSession probe;
+    REQUIRE(probe.start("library"));
+    TraceTimeline timeline;
+    DebugWorker worker(timeline);
+    worker.launch(g_edge, {"library"});
+    REQUIRE(wait_idle(worker));
+    const auto range = worker.status().user_code_range;
+    const std::uint64_t function = in_worker(worker, probe, probe.at.library);
+    worker.run_until_trigger({TriggerType::RipEquals, RegisterId::NONE, 0, function});
+    REQUIRE(wait_idle(worker));
+    REQUIRE(worker.status().registers.rip == function);
+    const std::uint64_t rsp = worker.status().registers.get(RegisterId::RSP);
+
+    // Without the option single steps lead into the library.
+    int steps = 0;
+    for (; steps < 100 && is_inside(range, worker.status().registers.rip); ++steps) {
+        worker.step_once();
+        REQUIRE(wait_idle(worker));
+    }
+    REQUIRE(!is_inside(range, worker.status().registers.rip));
+    for (int i = 0; i < 300; ++i) {
+        worker.step_once();
+    }
+    REQUIRE(wait_idle(worker));
+    REQUIRE(!is_inside(range, worker.status().registers.rip));
+
+    // Deep inside it, one step with the option leads back behind the call.
+    worker.set_user_code_only(true);
+    worker.step_once();
+    REQUIRE(wait_idle(worker));
+    auto status = worker.status();
+    CHECK(status.state == WorkerState::Stopped);
+    CHECK(status.registers.rip - function < 0x80);
+    CHECK(status.registers.get(RegisterId::RSP) <= rsp);
+    CHECK(timeline.latest()->is_library_run);
+
+    // From now on every single step ends in the program.
+    for (int i = 0; i < 60 && worker.status().state == WorkerState::Stopped; ++i) {
+        worker.step_once();
+        REQUIRE(wait_idle(worker));
+        status = worker.status();
+        CHECK(status.state == WorkerState::Exited || is_inside(range, status.registers.rip));
+    }
+}
+
+void test_user_code_only_stops() {
+    TraceTimeline timeline;
+    DebugWorker worker(timeline);
+    worker.set_user_code_only(true);
+    worker.launch(g_edge, {"inside"});
+    worker.run_burst(0);
+    REQUIRE(wait_idle(worker));
+    auto status = worker.status();
+    CHECK(status.state == WorkerState::Stopped);
+    CHECK(status.last_stop && status.last_stop->reason == StopReason::Exception);
+    CHECK(!is_inside(status.user_code_range, status.registers.rip));
+    CHECK(timeline.latest() && timeline.latest()->is_library_run);
+    worker.step_once();  // the program gets its exception and dies of it
+    REQUIRE(wait_idle(worker));
+    CHECK(worker.status().state == WorkerState::Exited);
+    CHECK(timeline.size() > 0);
+
+    // A library function that never returns can be paused, and left alone again.
+    worker.launch(g_edge, {"block"});
+    worker.run_burst(0);
+    for (int i = 0; i < 2; ++i) {
+        std::this_thread::sleep_for(400ms);
+        CHECK(worker.status().is_in_library);
+        worker.pause();
+        REQUIRE(wait_idle(worker, 5s));
+        status = worker.status();
+        CHECK(status.state == WorkerState::Stopped);
+        CHECK(status.last_stop && status.last_stop->reason == StopReason::Paused);
+        worker.step_once();
+    }
+    worker.stop();
+    REQUIRE(wait_idle(worker, 5s));
+    CHECK(worker.status().state == WorkerState::Exited);
+}
+
 void test_worker_pacing_and_pause() {
     TraceTimeline timeline;
     DebugWorker worker(timeline);
@@ -933,10 +1098,14 @@ constexpr TestCase kTests[] = {
     {"step_over_syscall", test_step_over_syscall},
     {"pause_native_run", test_pause_native_run},
     {"pause_blocked_target", test_pause_blocked_target},
+    {"run_to_end", test_run_to_end},
     {"captured_addresses", test_captured_addresses},
     {"decoder_matches_cpu", test_decoder_matches_cpu},
     {"worker", test_worker},
     {"worker_rep", test_worker_rep},
+    {"user_code_only", test_user_code_only},
+    {"user_code_only_steps", test_user_code_only_steps},
+    {"user_code_only_stops", test_user_code_only_stops},
     {"worker_pacing_and_pause", test_worker_pacing_and_pause},
 };
 

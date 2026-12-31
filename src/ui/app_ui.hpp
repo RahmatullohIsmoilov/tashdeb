@@ -42,12 +42,15 @@ public:
     void stop();
     void step();         // F10: one step, or one entry forward in the history
     void rewind();       // F9: one entry back
+    void seek(std::uint64_t position);  // to a number of recorded steps; the last is live
     void toggle_play();  // Space
     void collapse_loop();
     void run_until_match(const BitTriggerRule& rule);
     void set_mode(SpeedMode mode);
+    void set_user_code_only(bool enabled);
 
     [[nodiscard]] SpeedMode mode() const noexcept { return mode_; }
+    [[nodiscard]] bool user_code_only() const noexcept { return user_code_only_; }
     [[nodiscard]] bool is_rewound() const noexcept { return cursor_.has_value(); }
     [[nodiscard]] bool can_collapse() const noexcept;
     // The shown registers and the instruction that runs next, as of the last draw().
@@ -82,6 +85,7 @@ private:
 
     void refresh();
     void refresh_position();
+    void choose_canvas_step();
     void refresh_listing();
     [[nodiscard]] bool keep_listing();
     [[nodiscard]] bool list_code();
@@ -96,6 +100,7 @@ private:
     void draw_transport_row();
     void draw_speed_controls();
     void draw_trigger_popup();
+    void draw_timeline_row();
     void draw_status_row();
     void draw_dock_space(float top);
     void draw_instruction_panel();
@@ -127,6 +132,7 @@ private:
     BitTriggerRule rule_{TriggerType::BitFlips, RegisterId::RAX, 0, 0};  // being edited
     BitTriggerRule active_rule_{};  // of the last trigger run
     bool memory_shows_operand_ = false;
+    bool user_code_only_ = true;
 
     // Refreshed at the start of every frame.
     WorkerStatus status_;
@@ -134,8 +140,11 @@ private:
     TargetView view_;
     std::uint64_t total_ = 0;
     std::optional<std::uint64_t> cursor_;  // empty = live
+    bool is_backward_ = false;              // the cursor came from a later position
+    float seconds_in_library_ = 0;
     StepSnapshot shown_;                    // prev_regs is the shown state
     std::optional<StepSnapshot> before_;    // the step that led to it
+    std::optional<StepSnapshot> canvas_step_;  // the one that the bit canvas plays
     std::optional<DecodedInstruction> instruction_;
     BitCanvas canvas_;
     Listing listing_;

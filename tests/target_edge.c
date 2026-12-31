@@ -15,6 +15,8 @@
  *   syscall  makes a short system call three times
  *   spin     loops forever
  *   block    waits forever for another thread
+ *   library  calls printf three times
+ *   inside   crashes inside a library function
  *
  * A debugger finds the functions through td_edge_table: it searches the memory of
  * the stopped program for the magic text and reads the addresses behind it.
@@ -314,16 +316,33 @@ TD_NOINLINE void td_block(void) {
 }
 #endif
 
+/* ---- library, inside ---- */
+
+TD_NOINLINE int td_library(void) {
+    int i;
+    int written = 0;
+    for (i = 0; i < 3; ++i) {
+        written += printf("line %d\n", i);
+    }
+    return written;
+}
+
+TD_NOINLINE void td_crash_inside(void) {
+    const char* volatile bad = (const char*)(uintptr_t)8;
+    puts(bad);
+    td_sink++;
+}
+
 /* ---- what a debugger looks for ---- */
 
 struct td_table {
     char magic[16];
-    const volatile void* address[16];
+    const volatile void* address[18];
 };
 
 /* Not const: the loader fills in the addresses of a relocated program. */
 struct td_table td_edge_table = {
-    "td_edge_table_1",
+    "td_edge_table_2",
     {
         (const volatile void*)td_exit_inside,
         (const volatile void*)td_before_sort,
@@ -341,6 +360,8 @@ struct td_table td_edge_table = {
         (const volatile void*)&td_global,
         (const volatile void*)td_flags,
         (const volatile void*)td_syscall,
+        (const volatile void*)td_library,
+        (const volatile void*)td_crash_inside,
     },
 };
 
@@ -397,7 +418,14 @@ int main(int argc, char** argv) {
         td_block();
         return 1;
     }
+    if (strcmp(scenario, "library") == 0) {
+        return td_library() == 21 ? 0 : 1;
+    }
+    if (strcmp(scenario, "inside") == 0) {
+        td_crash_inside();
+        return 1;
+    }
     printf("usage: target_edge exit|recurse|threads|longjmp|riprel|tls|rep|"
-           "crash|caught|flags|syscall|spin|block\n");
+           "crash|caught|flags|syscall|spin|block|library|inside\n");
     return 2;
 }

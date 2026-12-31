@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
 
+# The C runtime becomes part of tashdeb.exe, so it needs no Visual C++ package. The
+# dependencies ask for old CMake policies, which would ignore this setting.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 project(tashdeb VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
@@ -17,6 +22,14 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Link-time optimization for everything in a Release build, dependencies included.
+set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT TASHDEB_HAVE_LTO LANGUAGES C CXX)
+if(TASHDEB_HAVE_LTO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
 
 # ---------------------------------------------------------------------------
 # Dependencies, built from source and linked statically
@@ -117,6 +130,7 @@ add_library(tashdeb_engine STATIC
   ${TASHDEB_BACKEND_SOURCE}
   src/backend/step_recorder.cpp
   src/backend/target_view.cpp
+  src/backend/library_exit.cpp
   src/backend/debug_worker.cpp)
 tashdeb_warnings(tashdeb_engine)
 target_include_directories(tashdeb_engine PUBLIC src)
@@ -138,11 +152,18 @@ target_link_libraries(tashdeb PRIVATE
 if(WIN32)
   target_link_libraries(tashdeb PRIVATE dbghelp)
 endif()
+if(NOT MSVC)
+  # Stripped, and without a libstdc++ of a certain version on the user's system.
+  target_link_options(tashdeb PRIVATE
+    -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+endif()
 
 # ---------------------------------------------------------------------------
 # target_micro: a program with no C runtime and no imports
 # ---------------------------------------------------------------------------
 add_executable(target_micro tests/target_micro.c)
+# Its machine code is checked byte by byte, and it has no runtime to start one.
+set_target_properties(target_micro PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
 if(NOT MSVC)
   # Without optimization Clang encodes short jumps in their long form. -O2 keeps
   # the machine code identical in Debug and Release.
@@ -162,10 +183,18 @@ endif()
 
 # target_edge: an ordinary C program full of cases that are hard to debug
 add_executable(target_edge tests/target_edge.c)
+# The C library stays in a DLL here, so that there are library calls to skip.
+set_target_properties(target_edge PROPERTIES
+  INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 target_link_libraries(target_edge PRIVATE Threads::Threads)
 if(MSVC)
   # Incremental linking would put a jump in front of every function address.
   target_link_options(target_edge PRIVATE /INCREMENTAL:NO)
+else()
+  # The first call of each library function then goes through the dynamic linker, which
+  # is the harder case for User Code Only. Later calls are direct.
+  target_link_options(target_edge PRIVATE -Wl,-z,lazy)
 endif()
 
 add_executable(bench_step tests/bench_step.cpp)

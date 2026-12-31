@@ -33,7 +33,8 @@ public:
 
     struct Frame {
         const RegisterSet& registers;             // the state to show
-        const std::optional<StepSnapshot>& step;  // the step that led to it
+        const std::optional<StepSnapshot>& step;  // the step that led to it, or if
+        bool is_backward = false;                 // this is set, the one that was taken back
         bool show_heat = false;
         bool is_running = false;
         bool can_trigger = false;         // a click on a bit would start a run
@@ -49,6 +50,12 @@ public:
 
     // Plays the shown step again.
     void replay() noexcept { seconds_ = 0; }
+
+    // The step_index of the shown step.
+    [[nodiscard]] std::optional<std::uint64_t> shown_step() const noexcept {
+        return step_ ? std::optional(step_->step_index) : std::nullopt;
+    }
+    [[nodiscard]] bool is_backward() const noexcept { return is_backward_; }
 
     // True while the next frame would look different although nothing else happens.
     [[nodiscard]] bool is_animating() const noexcept;
@@ -157,7 +164,8 @@ private:
     std::optional<StepSnapshot> step_;
     std::optional<DecodedInstruction> instruction_;
     StepFlowPlan plan_{};
-    float seconds_ = 0;   // since the shown step began
+    float seconds_ = 0;   // since the shown step began; counts down when it plays backward
+    bool is_backward_ = false;
     float duration_ = 1;
 
     FlipCounts counts_{};

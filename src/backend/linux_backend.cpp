@@ -883,7 +883,7 @@ StopReason LinuxBackend::run_native(const RunRequest& req, std::string& err) {
     }
     TempBreakpoint breakpoint(*this, req.break_addr);
     last_breakpoint_addr_ = req.break_addr;
-    if (!breakpoint.insert()) {
+    if (!req.to_end && !breakpoint.insert()) {
         return report(StopReason::Error, err, "cannot place a breakpoint at this address");
     }
     breakpoint_ = &breakpoint;
@@ -924,7 +924,7 @@ StopReason LinuxBackend::run_until_address(const RunRequest& request, StepSnapsh
         }
         return reason;
     };
-    if (pending_faults_.empty() && out.prev_regs.rip == req.break_addr) {
+    if (!req.to_end && pending_faults_.empty() && out.prev_regs.rip == req.break_addr) {
         if (!step_thread(tid, err)) {
             return finish(last_stop_.reason);
         }

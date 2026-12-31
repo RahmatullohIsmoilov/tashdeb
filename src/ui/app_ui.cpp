@@ -214,7 +214,9 @@ void apply_theme(float scale) {
 }
 
 AppUi::AppUi(DebugWorker& worker, const TraceTimeline& timeline)
-    : worker_(worker), timeline_(timeline) {}
+    : worker_(worker), timeline_(timeline) {
+    worker_.set_user_code_only(user_code_only_);
+}
 
 // ---------------------------------------------------------------------------
 // Actions
@@ -248,10 +250,7 @@ void AppUi::stop() {
 
 void AppUi::step() {
     if (cursor_) {
-        if (++*cursor_ >= total_) {
-            cursor_.reset();
-        }
-        refresh_position();
+        seek(*cursor_ + 1);
     } else if (is_live_and_stopped()) {
         is_busy_ = true;  // a second press in this frame must not queue another step
         worker_.step_once();
@@ -259,11 +258,22 @@ void AppUi::step() {
 }
 
 void AppUi::rewind() {
-    const std::uint64_t position = cursor_.value_or(total_);
-    if (is_busy_ || position == 0 || !timeline_.at(position - 1)) {
+    if (const std::uint64_t position = cursor_.value_or(total_); position > 0) {
+        seek(position - 1);
+    }
+}
+
+void AppUi::seek(std::uint64_t position) {
+    const std::uint64_t from = cursor_.value_or(total_);
+    if (is_busy_ || position == from || (position < total_ && !timeline_.at(position))) {
         return;
     }
-    cursor_ = position - 1;
+    is_backward_ = position < from;
+    if (position < total_) {
+        cursor_ = position;
+    } else {
+        cursor_.reset();
+    }
     refresh_position();
 }
 
@@ -324,6 +334,11 @@ void AppUi::set_mode(SpeedMode mode) {
     }
 }
 
+void AppUi::set_user_code_only(bool enabled) {
+    user_code_only_ = enabled;
+    worker_.set_user_code_only(enabled);
+}
+
 void AppUi::handle_keys() {
     if (ImGui::IsKeyPressed(ImGuiKey_F10)) {
         step();
@@ -354,6 +369,8 @@ void AppUi::refresh() {
         }
     }
 
+    seconds_in_library_ =
+        status_.is_in_library ? seconds_in_library_ + ImGui::GetIO().DeltaTime : 0.0F;
     seconds_since_view_ += ImGui::GetIO().DeltaTime;
     const std::uint64_t last_step = view_.last_step.step_index;
     const std::uint64_t last_rip = view_.next.prev_regs.rip;
@@ -386,8 +403,30 @@ void AppUi::refresh_position() {
         shown_ = view_.next;
         before_ = view_.has_last_step ? std::optional(view_.last_step) : std::nullopt;
     }
+    choose_canvas_step();
     instruction_ = decoder_.decode(shown_);
     refresh_listing();
+}
+
+void AppUi::choose_canvas_step() {
+    if (cursor_ && is_backward_) {
+        canvas_step_ = shown_;  // the step in front of which the rewind arrived
+        return;
+    }
+    canvas_step_ = before_;
+    if (cursor_ || !before_ || !before_->is_library_run || total_ < 2) {
+        return;
+    }
+    // One step ran a call and then skipped the library behind it. Play the call first.
+    const auto call = timeline_.at(total_ - 2);
+    if (!call || call->is_native_run || call->curr_regs != before_->prev_regs) {
+        return;
+    }
+    const auto shown = canvas_.shown_step();
+    if (!shown || *shown < call->step_index ||
+        (*shown == call->step_index && canvas_.progress() < 1)) {
+        canvas_step_ = call;
+    }
 }
 
 void AppUi::track_changes(ByteChanges& changes, const MemoryWindow& window,
@@ -573,7 +612,7 @@ void AppUi::draw_ribbon() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     // The height of the last frame, because the rows wrap in a narrow window.
-    const float estimate = ImGui::GetFrameHeightWithSpacing() * 3 +
+    const float estimate = ImGui::GetFrameHeightWithSpacing() * 4 +
                            ImGui::GetStyle().WindowPadding.y * 2;
     ImGui::SetNextWindowSize(
         {viewport->WorkSize.x, ribbon_height_ > 0 ? ribbon_height_ : estimate});
@@ -584,6 +623,7 @@ void AppUi::draw_ribbon() {
         reserve_text(1500);
         draw_target_row();
         draw_transport_row();
+        draw_timeline_row();
         draw_status_row();
         ribbon_height_ = ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y +
                          ImGui::GetStyle().WindowPadding.y;
@@ -659,11 +699,32 @@ void AppUi::draw_transport_row() {
 
     same_line_if_fits(ImGui::GetFrameHeight() + ImGui::CalcTextSize("User Code Only").x +
                       ImGui::GetStyle().ItemInnerSpacing.x);
-    ImGui::BeginDisabled();
-    bool user_code_only = false;
-    ImGui::Checkbox("User Code Only", &user_code_only);
+    if (bool enabled = user_code_only_; ImGui::Checkbox("User Code Only", &enabled)) {
+        set_user_code_only(enabled);
+    }
+    tooltip("Run library functions such as printf at full speed and stop right behind the\n"
+            "call. Switch it off to step through library code as well.");
+}
+
+void AppUi::draw_timeline_row() {
+    const std::uint64_t kept = std::min<std::uint64_t>(total_, timeline_.capacity());
+    const std::uint64_t first = total_ - kept;
+    const std::uint64_t last = std::max<std::uint64_t>(total_, 1);
+    std::uint64_t position = cursor_.value_or(total_);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Timeline");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1);
+    ImGui::BeginDisabled(is_busy_ || total_ == 0);
+    if (ImGui::SliderScalar("##timeline", ImGuiDataType_U64, &position, &first, &last,
+                            "after step %" PRIu64,
+                            ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+        seek(position);
+    }
     ImGui::EndDisabled();
-    tooltip("Skipping system libraries comes in Phase 6.");
+    if (!ImGui::IsItemActive()) {
+        tooltip("Drag to go through the recorded steps. The right end is where the program is.");
+    }
 }
 
 void AppUi::draw_speed_controls() {
@@ -762,8 +823,7 @@ void AppUi::draw_status_row() {
     const bool has_message = message[0] != '\0';
     const StopReason reason = status_.last_stop ? status_.last_stop->reason : StopReason::Paused;
     if (cursor_) {
-        print(color::kAmber, "Rewound: recorded step %" PRIu64 " of %" PRIu64, *cursor_ + 1,
-              total_);
+        print(color::kAmber, "Rewound: after step %" PRIu64 " of %" PRIu64, *cursor_, total_);
     } else {
         switch (status_.state) {
             case WorkerState::NoTarget:
@@ -778,6 +838,8 @@ void AppUi::draw_status_row() {
                     std::array<char, 64> rule{};
                     format_rule(active_rule_, rule);
                     print(color::kGreen, "Running until: %s", rule.data());
+                } else if (seconds_in_library_ > 0.3F) {
+                    print(color::kGreen, "%s", "Running library code at full speed");
                 } else {
                     print(color::kGreen, "%s", "Running");
                 }
@@ -789,6 +851,10 @@ void AppUi::draw_status_row() {
                     print(color::kAmber, "Trigger matched: %s", rule.data());
                 } else if (has_message && reason != StopReason::Paused) {
                     print(color::kRed, "%s", message);
+                } else if (const auto [first, last] = status_.user_code_range;
+                           user_code_only_ && first < last &&
+                           (status_.registers.rip < first || status_.registers.rip >= last)) {
+                    print(color::kCyan, "%s", "Stopped in library code. F10 runs back to the program.");
                 } else {
                     print(color::kCyan, "%s", "Stopped");
                 }
@@ -999,7 +1065,9 @@ void AppUi::draw_machine_bits() {
 
 void AppUi::draw_operand_notes() const {
     const DecodedInstruction& instruction = *instruction_;
-    if (shown_.is_native_run) {
+    if (shown_.is_library_run) {
+        ImGui::TextColored(vec(color::kAmber), "Library code from here on, run at full speed");
+    } else if (shown_.is_native_run) {
         ImGui::TextColored(vec(color::kAmber),
                            "This entry is a run at full speed that starts here");
     } else if (shown_.rep_count > 1) {
@@ -1052,7 +1120,8 @@ void AppUi::draw_operand_notes() const {
 // ---------------------------------------------------------------------------
 
 BitCanvas::Frame AppUi::canvas_frame() const noexcept {
-    BitCanvas::Frame frame{shown_.prev_regs, before_};
+    BitCanvas::Frame frame{shown_.prev_regs, canvas_step_};
+    frame.is_backward = cursor_ && is_backward_;
     // A recorded step is always shown as a flow, whatever the speed was.
     frame.show_heat = !cursor_ && (mode_ == SpeedMode::Burst || awaits_trigger_);
     frame.is_running = is_busy_;
