@@ -136,12 +136,17 @@ add_library(tashdeb_engine STATIC
   src/backend/step_recorder.cpp
   src/backend/target_view.cpp
   src/backend/library_exit.cpp
+  src/backend/folder_listing.cpp
+  src/backend/system_fonts.cpp
   src/backend/debug_worker.cpp)
 tashdeb_warnings(tashdeb_engine)
 target_include_directories(tashdeb_engine PUBLIC src)
 target_link_libraries(tashdeb_engine PUBLIC Zydis Threads::Threads)
 
-add_library(tashdeb_ui STATIC src/ui/app_ui.cpp src/ui/bit_canvas.cpp)
+add_library(tashdeb_ui STATIC
+  src/ui/app_ui.cpp src/ui/bit_canvas.cpp src/ui/file_browser.cpp
+  src/ui/font_fallback.cpp src/ui/safe_text.cpp
+  src/ui/text_order.cpp src/ui/outside_text.cpp)
 tashdeb_warnings(tashdeb_ui)
 target_link_libraries(tashdeb_ui PUBLIC tashdeb_engine)
 target_include_directories(tashdeb_ui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")

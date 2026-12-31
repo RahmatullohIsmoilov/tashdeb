@@ -46,7 +46,7 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\tashdeb.exe --target .\build\Release\target_micro.exe
 ```
 
-Everything after the path is passed to the program. You can also start Tashdeb alone, type a path and press Launch.
+Everything after the path is passed to the program. You can also start Tashdeb alone, press **...** to choose a program from your folders, and press Launch. The list shows folders and programs only (`.exe` files on Windows, x86_64 ELF programs on Linux). Type a part of a name to find it, or a dot to see hidden folders. Names in Cyrillic, Greek, Arabic, Hebrew, Chinese, Japanese and Korean are drawn with the fonts of your system. On Linux, Chinese, Japanese and Korean need the package `fonts-noto-cjk`, which Ubuntu Desktop usually has.
 
 | Key | Action |
 |---|---|

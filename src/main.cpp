@@ -421,6 +421,7 @@ int run(const Options& options) {
         if (was_idle) {
             pacer.restart();
         }
+        ui.prepare_frame();
         begin_frame(window, std::exchange(was_idle, false));
         ui.draw();
         end_frame(window);

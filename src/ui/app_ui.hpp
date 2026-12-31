@@ -6,6 +6,8 @@
 #include "core/decoder.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/bit_canvas.hpp"
+#include "ui/file_browser.hpp"
+#include "ui/font_fallback.hpp"
 
 #include <array>
 #include <cstddef>
@@ -34,6 +36,8 @@ class AppUi {
 public:
     AppUi(DebugWorker& worker, const TraceTimeline& timeline);
 
+    // Before ImGui::NewFrame(), because fonts cannot change during a frame.
+    void prepare_frame();
     // One frame, between ImGui::NewFrame() and ImGui::Render().
     void draw();
 
@@ -59,8 +63,12 @@ public:
         return instruction_;
     }
     [[nodiscard]] const BitCanvas& canvas() const noexcept { return canvas_; }
+    [[nodiscard]] const FileBrowser& browser() const noexcept { return browser_; }
+    [[nodiscard]] const char* path() const noexcept { return path_.data(); }
     // True while the picture changes by itself, although the target stands still.
-    [[nodiscard]] bool is_animating() const noexcept { return canvas_.is_animating(); }
+    [[nodiscard]] bool is_animating() const noexcept {
+        return canvas_.is_animating() || browser_.is_loading();
+    }
 
 private:
     struct ListingRow {
@@ -119,7 +127,9 @@ private:
     const TraceTimeline& timeline_;
     InstructionDecoder decoder_;
 
-    std::array<char, 1024> path_{};
+    std::array<char, FileBrowser::kPathSize> path_{};
+    FontFallback fonts_;
+    FileBrowser browser_{fonts_};
     std::string args_path_;  // the arguments belong to this program only
     std::vector<std::string> args_;
 

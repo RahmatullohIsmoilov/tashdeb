@@ -1,21 +1,32 @@
 // Drives the whole user interface without a window: real keys, a real worker and real
 // targets. Usage: test_app_ui <target_micro> <target_edge>
 #include "backend/debug_worker.hpp"
+#include "backend/folder_listing.hpp"
+#include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/outside_text.hpp"
+#include "ui/safe_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <new>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -83,6 +94,7 @@ struct Interface {
 
     void frame() {
         ImGui::GetIO().DeltaTime = 1.0F / 60.0F;
+        ui.prepare_frame();
         ImGui::NewFrame();
         ui.draw();
         ImGui::Render();
@@ -617,6 +629,458 @@ void test_flow_frames_are_cheap() {
 #endif
 }
 
+// A folder with programs and other files, which is deleted at the end.
+struct ProgramFolder {
+    std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("tashdeb-test-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string text;  // the same as UTF-8
+
+    ProgramFolder() {
+        namespace fs = std::filesystem;
+        fs::create_directories(root / u8"Дастурлар" / "empty");
+        fs::create_directories(root / "zoo");
+        fs::create_directories(root / ".hidden");
+        fs::copy_file(g_micro, root / "b##1.exe");
+        fs::copy_file(g_micro, root / "Alpha.exe");
+        fs::copy_file(g_micro, root / u8"Дастурлар" / u8"қадам.exe");
+        for (const char* name : {"notes.txt", "script.sh"}) {
+            std::ofstream(root / name) << "#!/bin/sh\necho more than twenty bytes\n";
+        }
+        fs::permissions(root / "script.sh", fs::perms::owner_all);
+        const std::u8string utf8 = root.u8string();
+        text.assign(utf8.begin(), utf8.end());
+    }
+    ~ProgramFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+    }
+    ProgramFolder(const ProgramFolder&) = delete;
+    ProgramFolder& operator=(const ProgramFolder&) = delete;
+};
+
+std::string names_in(const FolderListing& listing) {
+    std::string names;
+    for (const FolderEntry& entry : listing.entries) {
+        names += entry.name + (entry.is_folder ? "/ " : " ");
+    }
+    return names;
+}
+
+const std::string kPrograms = reinterpret_cast<const char*>(u8"Дастурлар");
+
+void test_folder_listing() {
+    const ProgramFolder folder;
+    std::atomic<bool> cancelled = false;
+    const FolderListing root = list_folder(folder.text, cancelled);
+    CHECK(root.error == FolderError::None);
+    CHECK(root.folder == folder.text);
+    CHECK(names_in(root) == ".hidden/ zoo/ " + kPrograms + "/ Alpha.exe b##1.exe ");
+    REQUIRE(root.parent.has_value());
+    CHECK(list_folder(*root.parent, cancelled).folder == *root.parent);
+    CHECK(list_folder(folder.text + "/", cancelled).folder == folder.text);
+
+    const FolderListing around = list_folder(join_path(folder.text, "Alpha.exe"), cancelled);
+    CHECK(around.folder == folder.text && around.file == "Alpha.exe");
+    CHECK(list_folder(join_path(folder.text, "typing err"), cancelled).folder == folder.text);
+    CHECK(names_in(list_folder(join_path(folder.text, kPrograms), cancelled)) ==
+          std::string("empty/ ") + reinterpret_cast<const char*>(u8"қадам.exe "));
+
+    // Without a usable path, the working directory. Every place leads up to the top.
+    const std::string here = list_folder(".", cancelled).folder;
+    CHECK(!here.empty());
+    CHECK(list_folder("no/such/place", cancelled).folder == here);
+    CHECK(list_folder("\xFF\xFE/x/y", cancelled).folder == here);
+    CHECK(!list_folder(kHomeFolder, cancelled).folder.empty());
+    FolderListing top = root;
+    int levels = 0;
+    for (; top.parent && levels < 100; ++levels) {
+        top = list_folder(*top.parent, cancelled);
+    }
+    CHECK(levels < 100);
+    const FolderListing drives = list_folder(kDrives, cancelled);
+    CHECK(names_in(top) == names_in(drives) && !drives.entries.empty());
+    for (const FolderEntry& entry : drives.entries) {
+        CHECK(entry.is_folder || drives.folder == "/");
+    }
+    cancelled = true;
+    CHECK(list_folder(folder.text, cancelled).entries.empty());
+}
+
+// The middle of the buttons "..." and "Launch". With "Stop", they stand at the right end
+// of the first row.
+std::pair<ImVec2, ImVec2> button_places() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const auto width = [&](const char* label) {
+        return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2 + style.ItemSpacing.x;
+    };
+    ImGui::NewFrame();
+    const float launch = ImGui::GetIO().DisplaySize.x - style.WindowPadding.x - width("Stop") -
+                         width("Launch") / 2;
+    const float browse = launch - (width("Launch") + width("...")) / 2;
+    const float y = style.WindowPadding.y + ImGui::GetFrameHeight() / 2;
+    ImGui::EndFrame();
+    return {{browse, y}, {launch, y}};
+}
+
+// The whole way with the mouse and the keyboard, from the "..." button to a launch.
+void test_file_browser() {
+    const ProgramFolder folder;
+    Interface app;
+    ImGuiIO& io = ImGui::GetIO();
+    const FileBrowser& browser = app.ui.browser();
+    const auto loaded = [&] { return !browser.is_loading(); };
+    const auto selected = [&] {
+        return browser.selected() != nullptr ? browser.selected()->name : std::string();
+    };
+    const auto type = [&](const char* text) {
+        io.AddInputCharactersUTF8(text);
+        app.frame();
+        app.frame();
+    };
+    const auto [browse, launch] = button_places();
+
+    app.click(browse);
+    REQUIRE(browser.is_open());
+    REQUIRE(app.frames_until(loaded));
+    std::atomic<bool> cancelled = false;
+    CHECK(browser.listing().folder == list_folder(".", cancelled).folder);
+    app.press(ImGuiKey_Escape);
+    CHECK(!browser.is_open());
+    CHECK(app.ui.path()[0] == '\0');
+
+    REQUIRE(app.launch(join_path(folder.text, "Alpha.exe")));
+    app.click(browse);
+    REQUIRE(app.frames_until(loaded));
+    CHECK(selected() == "Alpha.exe");  // the program in the path field
+    const std::uint64_t steps = app.worker.status().steps;
+    app.press(ImGuiKey_F10);  // the debugger does not listen now
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().steps == steps);
+    CHECK(browser.is_open());
+
+    app.press(ImGuiKey_Escape);
+    app.click(browse);
+    REQUIRE(app.frames_until(loaded));
+    type("DAS");  // Latin letters find nothing in Cyrillic
+    CHECK(browser.selected() == nullptr);
+    app.press(ImGuiKey_Enter);
+    CHECK(browser.is_open());
+    app.press(ImGuiKey_Escape);
+    app.click(browse);
+    REQUIRE(app.frames_until(loaded));
+    type(reinterpret_cast<const char*>(u8"аСТ"));  // capital letters make no difference
+    CHECK(selected() == kPrograms);
+    app.press(ImGuiKey_Enter);
+    REQUIRE(app.frames_until(loaded));
+    CHECK(browser.listing().folder == join_path(folder.text, kPrograms));
+    CHECK(browser.listing().entries.size() == 2);  // the filter starts empty again
+    app.press(ImGuiKey_DownArrow);
+    CHECK(selected() == "empty");
+    app.press(ImGuiKey_DownArrow);
+    app.press(ImGuiKey_DownArrow);  // stays at the end
+
+    // Resting in the open window allocates nothing.
+    for (int i = 0; i < 20; ++i) {
+        app.frame();
+    }
+    const std::uint64_t before = t_allocations;
+    t_expect_none = "file browser";
+    for (int i = 0; i < 100; ++i) {
+        app.frame();
+    }
+    t_expect_none = nullptr;
+    CHECK(t_allocations == before);
+
+    app.press(ImGuiKey_Enter);
+    CHECK(!browser.is_open());
+    const std::string program = join_path(join_path(folder.text, kPrograms),
+                                          reinterpret_cast<const char*>(u8"қадам.exe"));
+    CHECK(app.ui.path() == program);
+    app.ui.stop();
+    REQUIRE(app.settle());
+    app.click(launch);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::Stopped);  // it is a real program
+    app.ui.stop();  // Windows cannot delete the file of a running program
+    REQUIRE(app.settle());
+
+    // A double-click opens a folder. Row 0 is "zoo", because ".hidden" is hidden.
+    app.ui.launch(join_path(folder.text, "typing err"));
+    REQUIRE(app.settle());
+    app.click(browse);
+    REQUIRE(app.frames_until(loaded));
+    const ImGuiWindow* entries = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && std::string_view(window->Name).find("/entries_") != std::string_view::npos) {
+            entries = window;
+        }
+    }
+    REQUIRE(entries != nullptr);
+    const ImVec2 row{entries->Pos.x + 100,
+                     entries->Pos.y + ImGui::GetStyle().WindowPadding.y + 5};
+    app.click(row);
+    CHECK(selected() == "zoo");
+    app.click(row);
+    REQUIRE(app.frames_until(loaded));
+    CHECK(browser.listing().folder == join_path(folder.text, "zoo"));
+    CHECK(browser.listing().entries.empty());
+}
+
+std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
+
+std::string repeated(const char8_t* text, int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+        result += utf8(text);
+    }
+    return result;
+}
+
+// The order on the screen. The expected texts come from the Unicode algorithm.
+void test_text_order() {
+    std::array<char, 1536> out{};
+    const auto order = [&](const char8_t* text) {
+        return std::string(out.data(), order_text(utf8(text), out, [](unsigned int) { return true; }));
+    };
+    CHECK(order(u8"plain/né 中文.exe") == utf8(u8"plain/né 中文.exe"));
+    CHECK(!has_right_to_left(utf8(u8"né 中文")) && has_right_to_left(utf8(u8"a ש")));
+    CHECK(order(u8"\u05D0\u05D1 12.exe") == utf8(u8"12 \u05D1\u05D0.exe"));
+    // BEH joins on both sides, ALEF only to the letter in front of it.
+    CHECK(order(u8"\u0628\u0628\u0628\u0627\u0628") ==
+          utf8(u8"\uFE8F\uFE8E\uFE92\uFE92\uFE91"));
+    CHECK(order(u8"\u0644\u0627") == utf8(u8"\uFEFB"));        // LAM and ALEF share a form
+    CHECK(order(u8"\u0628\u0644\u0627") == utf8(u8"\uFEFC\uFE91"));
+    CHECK(order(u8"\u0628\u200C\u0628") == utf8(u8"\uFE8F\uFE8F"));  // kept apart
+    CHECK(order(u8"\u0628\u064E\u0628") == utf8(u8"\uFE90\uFE91\u064E"));  // the mark stays
+    CHECK(order(u8"\u05D0 (\u05D1)") == utf8(u8"(\u05D1) \u05D0"));
+    CHECK(order(u8"\u0628 12-34") == utf8(u8"34-12 \uFE8F"));
+    CHECK(order(u8"\uE000 \u05D0") == utf8(u8"\uE000 \u05D0"));
+    CHECK(order(u8"/\u05D0\u05D1/\u05D2\u05D3/") ==
+          utf8(u8"/\u05D1\u05D0/\u05D3\u05D2/"));  // folders keep their order
+    CHECK(order_text(utf8(u8"\u0628\u0628"), out, [](unsigned int) { return false; }) == 4);
+    for (std::size_t size = 1; size < 9; ++size) {
+        out.fill('#');
+        CHECK(order_text(utf8(u8"\u0628\u0628\u0628"), std::span(out).first(size),
+                         [](unsigned int) { return true; }) < size);
+        CHECK(out[size] == '#');
+    }
+}
+
+// Letters that the built-in font lacks come from a font of the system, once they appear.
+void test_other_alphabets() {
+    const bool has_font = std::ranges::any_of(system_fonts(), [](const SystemFont& font) {
+        return std::filesystem::exists(font.file);
+    });
+#ifdef _WIN32
+    CHECK(has_font);
+#endif
+    Interface app;
+    ImFont* font = ImGui::GetIO().Fonts->Fonts[0];
+    CHECK(!font->IsGlyphInFont(0x049B));
+    REQUIRE(app.launch(g_micro));
+    CHECK(font->Sources.Size == 1);  // nothing is loaded without a need
+    app.ui.launch(utf8(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ/مرحبا/שלום/中文/日本語/한국어"));
+    REQUIRE(app.settle());
+    if (!has_font) {
+        std::printf("  skipped: this system has none of the fonts\n");
+        return;
+    }
+    const auto missing = [&](std::u32string_view letters) {
+        return std::ranges::count_if(letters, [&](char32_t c) {
+            return !font->IsGlyphInFont(static_cast<ImWchar>(c));
+        });
+    };
+    CHECK(missing(U"Дастурларқўғҳʻαβγ") == 0);
+    CHECK(font->IsGlyphInFont('A'));
+#ifdef _WIN32
+    constexpr bool kHasAll = true;
+#else
+    const bool kHasAll = std::ranges::any_of(system_fonts(), [](const SystemFont& candidate) {
+        return candidate.scale > 1 && std::filesystem::exists(candidate.file);
+    });
+#endif
+    if (kHasAll) {
+        CHECK(missing(U"中文程序简体繁體日本語プログラムひらがな한국어") == 0);
+    } else {
+        std::printf("  no Chinese font here\n");
+    }
+    // The joined forms as well, not only the letters.
+    CHECK(missing(U"\uFEE3\uFEAE\uFEA3\uFE92\uFE8E\uFEFB\uFEFC\uFB58\uFB94\uFBFE") == 0);
+    CHECK(missing(U"שלום") == 0);
+    app.ui.launch("\xFF\xD0");  // not valid text
+    REQUIRE(app.settle());
+    app.ui.launch(utf8(u8"/\u1200\U00013000"));  // whatever no font has: still no crash
+    REQUIRE(app.settle());
+}
+
+void test_safe_text() {
+    std::array<char, 64> out{};
+    const auto safe = [&](const std::string& text) {
+        const std::size_t length = safe_text(text, out);
+        CHECK(length < out.size() && out[length] == '\0');
+        return std::string(out.data(), length);
+    };
+    for (const char8_t* good : {u8"plain name.exe", u8"Oʻzbekcha қўғҳ", u8"é й e\u0301", u8"日本", u8"مَرْحَبًا"}) {
+        CHECK(safe(utf8(good)) == utf8(good));
+    }
+    CHECK(safe("a\nb\tc\x1B[31m\x7F") == "a?b?c?[31m?");
+    CHECK(safe(utf8(u8"x\u202Egpj.exe")) == "x?gpj.exe");  // would read as "xexe.jpg"
+    CHECK(safe(utf8(u8"a\u200B\uFEFF\u2066b")) == "a???b");
+    CHECK(safe(utf8(u8"a\u200Cb \u0627\u200C\u0628")) == utf8(u8"a?b \u0627?\u0628"));
+    CHECK(safe(utf8(u8"\u06CC\u200C\u062E")) == utf8(u8"\u06CC\u200C\u062E"));  // Persian
+    CHECK(safe("a" + repeated(u8"\u0301", 200) + "b") == utf8(u8"a\u0301\u0301?b"));
+    CHECK(safe(utf8(u8"\u0645") + repeated(u8"\u064B\u0651", 200)) ==
+          utf8(u8"\u0645\u064B\u0651?"));
+    CHECK(safe("a\xFF" "b\xD0") == "a?b?");
+    CHECK(safe(std::string(63, 'a')) == std::string(63, 'a'));
+    CHECK(safe(std::string(64, 'a')) == std::string(60, 'a') + "...");
+    CHECK(safe(repeated(u8"ж", 100)) == repeated(u8"ж", 30) + "...");
+    for (std::size_t size = 1; size < 8; ++size) {  // tiny buffers stay in bounds
+        out.fill('#');
+        CHECK(safe_text("abcdefghij", std::span(out).first(size)) == size - 1);
+        CHECK(out[size] == '#');
+    }
+    CHECK(small_letters(utf8(u8"ABC ÀÉ ΑΩ ДЁЎҚҒҲ")) == utf8(u8"abc àé αω дёўқғҳ"));
+    CHECK(small_letters("\xD0") == "\xD0");
+}
+
+// Names made to freeze, crash or garble the window.
+void test_text_bombs() {
+    // Short enough for the 260 characters of a whole path on Windows.
+    std::vector<std::string> names = {
+        "zalgo" + repeated(u8"\u0301\u0489", 50),
+        utf8(u8"مرحبا") + repeated(u8"\u064B\u0651\u0670", 33),
+        repeated(u8"\uFDFD", 80),  // one Arabic character as wide as a sentence
+        repeated(u8"\uFDFA", 80),
+        utf8(u8"สวัสดี") + repeated(u8"\u0E49", 60),
+        utf8(u8"నమస్తే \u0C1C\u0C4D\u0C1E\u200C\u0C3E नमस्ते"),
+        utf8(u8"שלום \u202E\u202D\u2066\u2067exe.txt"),
+        repeated(u8"\u200B\u2060", 40),
+        repeated(u8"\U0001F4A3\U0001F469\u200D\U0001F467", 10),
+        std::string(110, 'W'),
+        repeated(u8"日本", 40)};
+#ifndef _WIN32
+    names.emplace_back("line\nbreak\r\ttab\x1B[2J\x01");
+    names.emplace_back("invalid \xFF\xFE\xC0\xAF\xED\xA0\x80 %s%n ##");
+    names.emplace_back(255, 'M');
+#endif
+    const ProgramFolder folder;
+    const std::filesystem::path bombs = folder.root / "bombs";
+    for (const std::string& name : names) {
+        std::filesystem::create_directories(
+            bombs / std::filesystem::path(std::u8string(name.begin(), name.end())));
+    }
+    std::atomic<bool> cancelled = false;
+    const std::string where = join_path(folder.text, "bombs");
+    const FolderListing listing = list_folder(where, cancelled);
+    CHECK(listing.entries.size() == names.size());
+
+    Interface app;
+    const FileBrowser& browser = app.ui.browser();
+    app.ui.launch(join_path(where, "none"));  // the button starts in this folder
+    REQUIRE(app.settle());
+    const float ribbon_height = ImGui::FindWindowByName("Ribbon")->Size.y;
+    app.click(button_places().first);
+    REQUIRE(app.frames_until([&] { return !browser.is_loading(); }));
+    REQUIRE(browser.listing().entries.size() == names.size());
+    double slowest = 0;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        app.press(ImGuiKey_DownArrow);
+        const std::chrono::duration<double, std::milli> spent =
+            std::chrono::steady_clock::now() - start;
+        slowest = std::max(slowest, spent.count());
+        REQUIRE(browser.selected() != nullptr);
+        CHECK(browser.selected()->name == listing.entries[i].name);  // only drawn differently
+    }
+    for (int i = 0; i < 20; ++i) {
+        app.frame();
+    }
+    const std::uint64_t before = t_allocations;
+    for (int i = 0; i < 50; ++i) {
+        app.frame();
+    }
+    CHECK(t_allocations == before);
+    app.press(ImGuiKey_Escape);
+
+    // The same names as the path of the program and in the message below it.
+    for (const std::string& name : names) {
+        app.ui.launch(join_path(where, name), {name, std::string(20'000, 'x')});
+        REQUIRE(app.settle());
+        CHECK(app.worker.status().state == WorkerState::NoTarget);
+        // A long message may move the step counter to the next line, and nothing more.
+        CHECK(ImGui::FindWindowByName("Ribbon")->Size.y <=
+              ribbon_height + ImGui::GetFrameHeightWithSpacing());
+    }
+    app.ui.launch(repeated(u8"\u0301", 20'000));  // much longer than the field
+    REQUIRE(app.settle());
+    app.click(button_places().first);
+    REQUIRE(app.frames_until([&] { return !browser.is_loading(); }));
+    const ImTextureData* texture = ImGui::GetIO().Fonts->TexData;
+    std::printf("  the slowest key press takes %.1f ms, all letters %d x %d pixels\n", slowest,
+                texture->Width, texture->Height);
+    CHECK(slowest < 250);
+    CHECK(texture->Width * texture->Height <= 2048 * 2048);
+}
+
+// Nobody has names with every Chinese character, but the memory for them must end.
+void test_letter_cache() {
+    Interface app;
+    FontFallback fonts;
+    int largest = 0;
+    int frames = 0;
+    for (unsigned int code = 0x4E00; code + 200 < 0x9FA0; ++frames) {
+        app.ui.prepare_frame();
+        fonts.load();
+        ImGui::GetIO().DeltaTime = 0.1F;
+        ImGui::NewFrame();
+        for (int line = 0; line < 4; ++line) {
+            std::string text;
+            for (int i = 0; i < 50; ++i, ++code) {
+                std::array<char, 5> bytes{};
+                ImTextCharToUtf8(bytes.data(), code);
+                text += bytes.data();
+            }
+            OutsideText(text, fonts).item(~0U);
+        }
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            } else if (texture->Status != ImTextureStatus_Destroyed) {
+                texture->SetTexID(1);
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+        const ImTextureData* texture = ImGui::GetIO().Fonts->TexData;
+        largest = std::max(largest, texture->Width * texture->Height);
+    }
+    std::printf("  at most %d pixels in %d frames\n", largest, frames);
+    CHECK(largest <= 2048 * 2048);
+    ImGui::GetIO().Fonts->Clear();  // before the files that `fonts` holds are closed
+}
+
+void test_huge_folder() {
+    const ProgramFolder folder;
+    std::atomic<bool> cancelled = false;
+    CHECK(!list_folder(folder.text, cancelled, 5).is_cut);  // exactly as many as there are
+    const FolderListing cut = list_folder(folder.text, cancelled, 4);
+    CHECK(cut.is_cut && cut.entries.size() == 4);
+
+    // The most entries there can be, with names that make a search as slow as possible.
+    const std::vector<std::string> keys(kMaxEntries, std::string(250, 'a'));
+    const std::string wanted = std::string(120, 'a') + "b";
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(std::ranges::none_of(
+        keys, [&](const std::string& key) { return key.find(wanted) != std::string::npos; }));
+    const std::chrono::duration<double, std::milli> spent =
+        std::chrono::steady_clock::now() - start;
+    std::printf("  the slowest search takes %.1f ms\n", spent.count());
+}
+
 // Every size, scale and mouse position must draw without an assertion or a crash.
 void test_scales_and_sizes() {
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
@@ -660,6 +1124,14 @@ constexpr TestCase kTests[] = {
     {"click_on_bit", test_click_on_bit},
     {"click_in_burst", test_click_in_burst},
     {"flow_frames_are_cheap", test_flow_frames_are_cheap},
+    {"folder_listing", test_folder_listing},
+    {"file_browser", test_file_browser},
+    {"other_alphabets", test_other_alphabets},
+    {"text_order", test_text_order},
+    {"safe_text", test_safe_text},
+    {"letter_cache", test_letter_cache},
+    {"text_bombs", test_text_bombs},
+    {"huge_folder", test_huge_folder},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 
