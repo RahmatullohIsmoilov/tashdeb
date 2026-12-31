@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <new>
 #include <string>
@@ -637,9 +638,7 @@ struct ProgramFolder {
         fs::copy_file(g_micro, root / "Alpha.exe");
         fs::copy_file(g_micro, root / u8"Дастурлар" / u8"қадам.exe");
         for (const char* name : {"notes.txt", "script.sh"}) {
-            std::FILE* file = std::fopen((root / name).string().c_str(), "wb");
-            std::fputs("#!/bin/sh\necho more than twenty bytes\n", file);
-            std::fclose(file);
+            std::ofstream(root / name) << "#!/bin/sh\necho more than twenty bytes\n";
         }
         fs::permissions(root / "script.sh", fs::perms::owner_all);
         const std::u8string utf8 = root.u8string();
