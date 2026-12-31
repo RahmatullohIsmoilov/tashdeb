@@ -16,6 +16,8 @@ Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilo
 .\tashdeb.exe --target .\target_micro.exe
 ```
 
+Before version 1.0, anything can change from one version to the next. The release notes say what changed, and the [roadmap](#roadmap) says what is planned.
+
 ## Build
 
 You need CMake 3.24+, Git and a C++20 compiler. SDL2, Dear ImGui and Zydis are downloaded and built for you.
@@ -87,3 +89,15 @@ A trigger on an address (**Bit-Trigger**, "RIP reaches address") stops there any
 # Windows
 .\build\Release\bench_step.exe .\build\Release\target_micro.exe
 ```
+
+## Roadmap
+
+Plans can change, and the later goals have no version or order yet.
+
+- **v0.2.0, edit bits:** click a `0` or `1` in a stopped program, see the instruction change at once, then step through it.
+- **v0.3.0, build a program:** start from an empty program, add instructions as bits or as text such as `mov ecx, 5`, and save the result as a real Windows or Linux program.
+- **Later, professional work:** grow into a debugger for large programs too.
+  - Finding your way: function names, search, and what calls what.
+  - Everyday debugging: many breakpoints at once, conditions on them, and attaching to a program that is already running.
+  - Plugins, once the design has settled.
+- **Later, video and audio:** look into video and audio bitstreams the same way.
