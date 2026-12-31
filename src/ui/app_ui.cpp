@@ -340,6 +340,9 @@ void AppUi::set_user_code_only(bool enabled) {
 }
 
 void AppUi::handle_keys() {
+    if (browser_.is_open()) {
+        return;  // the keys belong to it
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_F10)) {
         step();
     }
@@ -633,11 +636,19 @@ void AppUi::draw_ribbon() {
 
 void AppUi::draw_target_row() {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float buttons = button_width("Launch") + button_width("Stop") + spacing * 2;
+    const float buttons = button_width("...") + button_width("Launch") + button_width("Stop") +
+                          spacing * 3;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons);
     bool wants_launch = ImGui::InputTextWithHint("##path", "Path of the program to debug",
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+    if (wrapping_button("...", true)) {
+        browser_.open(path_.data());
+    }
+    tooltip("Choose a program from your folders");
+    if (const auto picked = browser_.draw()) {
+        std::snprintf(path_.data(), path_.size(), "%s", picked->c_str());
+    }
     const bool has_path = path_[0] != '\0';
     wants_launch |= wrapping_button("Launch", has_path);
     const bool same_program = args_path_ == path_.data();

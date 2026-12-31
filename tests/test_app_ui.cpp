@@ -1,6 +1,7 @@
 // Drives the whole user interface without a window: real keys, a real worker and real
 // targets. Usage: test_app_ui <target_micro> <target_edge>
 #include "backend/debug_worker.hpp"
+#include "backend/folder_listing.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
 
@@ -8,14 +9,17 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <new>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -617,6 +621,199 @@ void test_flow_frames_are_cheap() {
 #endif
 }
 
+// A folder with programs and other files, which is deleted at the end.
+struct ProgramFolder {
+    std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("tashdeb-test-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string text;  // the same as UTF-8
+
+    ProgramFolder() {
+        namespace fs = std::filesystem;
+        fs::create_directories(root / u8"Дастурлар" / "empty");
+        fs::create_directories(root / "zoo");
+        fs::create_directories(root / ".hidden");
+        fs::copy_file(g_micro, root / "b##1.exe");
+        fs::copy_file(g_micro, root / "Alpha.exe");
+        fs::copy_file(g_micro, root / u8"Дастурлар" / u8"қадам.exe");
+        for (const char* name : {"notes.txt", "script.sh"}) {
+            std::FILE* file = std::fopen((root / name).string().c_str(), "wb");
+            std::fputs("#!/bin/sh\necho more than twenty bytes\n", file);
+            std::fclose(file);
+        }
+        fs::permissions(root / "script.sh", fs::perms::owner_all);
+        const std::u8string utf8 = root.u8string();
+        text.assign(utf8.begin(), utf8.end());
+    }
+    ~ProgramFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+    }
+    ProgramFolder(const ProgramFolder&) = delete;
+    ProgramFolder& operator=(const ProgramFolder&) = delete;
+};
+
+std::string names_in(const FolderListing& listing) {
+    std::string names;
+    for (const FolderEntry& entry : listing.entries) {
+        names += entry.name + (entry.is_folder ? "/ " : " ");
+    }
+    return names;
+}
+
+const std::string kPrograms = reinterpret_cast<const char*>(u8"Дастурлар");
+
+void test_folder_listing() {
+    const ProgramFolder folder;
+    std::atomic<bool> cancelled = false;
+    const FolderListing root = list_folder(folder.text, cancelled);
+    CHECK(root.error == FolderError::None);
+    CHECK(root.folder == folder.text);
+    CHECK(names_in(root) == ".hidden/ zoo/ " + kPrograms + "/ Alpha.exe b##1.exe ");
+    REQUIRE(root.parent.has_value());
+    CHECK(list_folder(*root.parent, cancelled).folder == *root.parent);
+    CHECK(list_folder(folder.text + "/", cancelled).folder == folder.text);
+
+    const FolderListing around = list_folder(join_path(folder.text, "Alpha.exe"), cancelled);
+    CHECK(around.folder == folder.text && around.file == "Alpha.exe");
+    CHECK(list_folder(join_path(folder.text, "typing err"), cancelled).folder == folder.text);
+    CHECK(names_in(list_folder(join_path(folder.text, kPrograms), cancelled)) ==
+          std::string("empty/ ") + reinterpret_cast<const char*>(u8"қадам.exe "));
+
+    // Without a usable path, the working directory. Every place leads up to the top.
+    const std::string here = list_folder(".", cancelled).folder;
+    CHECK(!here.empty());
+    CHECK(list_folder("no/such/place", cancelled).folder == here);
+    CHECK(list_folder("\xFF\xFE/x/y", cancelled).folder == here);
+    CHECK(!list_folder(kHomeFolder, cancelled).folder.empty());
+    FolderListing top = root;
+    int levels = 0;
+    for (; top.parent && levels < 100; ++levels) {
+        top = list_folder(*top.parent, cancelled);
+    }
+    CHECK(levels < 100);
+    const FolderListing drives = list_folder(kDrives, cancelled);
+    CHECK(names_in(top) == names_in(drives) && !drives.entries.empty());
+    for (const FolderEntry& entry : drives.entries) {
+        CHECK(entry.is_folder || drives.folder == "/");
+    }
+    cancelled = true;
+    CHECK(list_folder(folder.text, cancelled).entries.empty());
+}
+
+// The whole way with the mouse and the keyboard, from the "..." button to a launch.
+void test_file_browser() {
+    const ProgramFolder folder;
+    Interface app;
+    ImGuiIO& io = ImGui::GetIO();
+    const FileBrowser& browser = app.ui.browser();
+    const auto loaded = [&] { return !browser.is_loading(); };
+    const auto selected = [&] {
+        return browser.selected() != nullptr ? browser.selected()->name : std::string();
+    };
+    const auto type = [&](const char* text) {
+        io.AddInputCharactersUTF8(text);
+        app.frame();
+        app.frame();
+    };
+    // The buttons "...", "Launch" and "Stop" stand at the right end of the first row.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const auto width = [&](const char* label) {
+        return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2 + style.ItemSpacing.x;
+    };
+    ImGui::NewFrame();
+    const float launch_x = 1400 - style.WindowPadding.x - width("Stop") - width("Launch") / 2;
+    const float browse_x = launch_x - (width("Launch") + width("...")) / 2;
+    const float row_y = style.WindowPadding.y + ImGui::GetFrameHeight() / 2;
+    ImGui::EndFrame();
+
+    app.click({browse_x, row_y});
+    REQUIRE(browser.is_open());
+    REQUIRE(app.frames_until(loaded));
+    std::atomic<bool> cancelled = false;
+    CHECK(browser.listing().folder == list_folder(".", cancelled).folder);
+    app.press(ImGuiKey_Escape);
+    CHECK(!browser.is_open());
+    CHECK(app.ui.path()[0] == '\0');
+
+    REQUIRE(app.launch(join_path(folder.text, "Alpha.exe")));
+    app.click({browse_x, row_y});
+    REQUIRE(app.frames_until(loaded));
+    CHECK(selected() == "Alpha.exe");  // the program in the path field
+    const std::uint64_t steps = app.worker.status().steps;
+    app.press(ImGuiKey_F10);  // the debugger does not listen now
+    app.press(ImGuiKey_Space);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().steps == steps);
+    CHECK(browser.is_open());
+
+    app.press(ImGuiKey_Escape);
+    app.click({browse_x, row_y});
+    REQUIRE(app.frames_until(loaded));
+    type("DAS");  // finds nothing in Cyrillic
+    CHECK(browser.selected() == nullptr);
+    app.press(ImGuiKey_Enter);
+    CHECK(browser.is_open());
+    app.press(ImGuiKey_Escape);
+    app.click({browse_x, row_y});
+    REQUIRE(app.frames_until(loaded));
+    type(kPrograms.c_str());
+    CHECK(selected() == kPrograms);
+    app.press(ImGuiKey_Enter);
+    REQUIRE(app.frames_until(loaded));
+    CHECK(browser.listing().folder == join_path(folder.text, kPrograms));
+    CHECK(browser.listing().entries.size() == 2);  // the filter starts empty again
+    app.press(ImGuiKey_DownArrow);
+    CHECK(selected() == "empty");
+    app.press(ImGuiKey_DownArrow);
+    app.press(ImGuiKey_DownArrow);  // stays at the end
+
+    // Resting in the open window allocates nothing.
+    for (int i = 0; i < 20; ++i) {
+        app.frame();
+    }
+    const std::uint64_t before = t_allocations;
+    t_expect_none = "file browser";
+    for (int i = 0; i < 100; ++i) {
+        app.frame();
+    }
+    t_expect_none = nullptr;
+    CHECK(t_allocations == before);
+
+    app.press(ImGuiKey_Enter);
+    CHECK(!browser.is_open());
+    const std::string program = join_path(join_path(folder.text, kPrograms),
+                                          reinterpret_cast<const char*>(u8"қадам.exe"));
+    CHECK(app.ui.path() == program);
+    app.ui.stop();
+    REQUIRE(app.settle());
+    app.click({launch_x, row_y});
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::Stopped);  // it is a real program
+    app.ui.stop();  // Windows cannot delete the file of a running program
+    REQUIRE(app.settle());
+
+    // A double-click opens a folder. Row 0 is "zoo", because ".hidden" is hidden.
+    app.ui.launch(join_path(folder.text, "typing err"));
+    REQUIRE(app.settle());
+    app.click({browse_x, row_y});
+    REQUIRE(app.frames_until(loaded));
+    const ImGuiWindow* entries = nullptr;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && std::string_view(window->Name).find("/entries_") != std::string_view::npos) {
+            entries = window;
+        }
+    }
+    REQUIRE(entries != nullptr);
+    const ImVec2 row{entries->Pos.x + 100, entries->Pos.y + style.WindowPadding.y + 5};
+    app.click(row);
+    CHECK(selected() == "zoo");
+    app.click(row);
+    REQUIRE(app.frames_until(loaded));
+    CHECK(browser.listing().folder == join_path(folder.text, "zoo"));
+    CHECK(browser.listing().entries.empty());
+}
+
 // Every size, scale and mouse position must draw without an assertion or a crash.
 void test_scales_and_sizes() {
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
@@ -660,6 +857,8 @@ constexpr TestCase kTests[] = {
     {"click_on_bit", test_click_on_bit},
     {"click_in_burst", test_click_in_burst},
     {"flow_frames_are_cheap", test_flow_frames_are_cheap},
+    {"folder_listing", test_folder_listing},
+    {"file_browser", test_file_browser},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 

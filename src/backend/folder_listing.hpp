@@ -1,0 +1,65 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace tashdeb {
+
+struct FolderEntry {
+    std::string name;  // UTF-8
+    bool is_folder = false;
+};
+
+enum class FolderError : std::uint8_t { None, AccessDenied, Unreadable };
+
+// The folders and the x86_64 programs in one folder. Folders come first, then both are
+// sorted by name.
+struct FolderListing {
+    std::string folder;                 // absolute; empty = the list of drives (Windows)
+    std::optional<std::string> parent;  // empty = there is nothing above
+    std::string file;                   // the requested path named this file in the folder
+    std::vector<FolderEntry> entries;
+    FolderError error = FolderError::None;
+};
+
+// Asks for the list of drives. On Linux that is the root folder.
+inline constexpr const char* kDrives = "";
+// Asks for the folder of the current user.
+inline constexpr const char* kHomeFolder = "~";
+
+// Reads the folder at `path`, or the folder around it if it is a file or does not exist.
+// Without that folder either, reads the working directory. May take long, for example
+// on a network drive. Returns early once `cancelled` is set.
+[[nodiscard]] FolderListing list_folder(const std::string& path,
+                                        const std::atomic<bool>& cancelled);
+
+[[nodiscard]] std::string join_path(const std::string& folder, const std::string& name);
+
+// Runs list_folder() on a thread of its own. No member function waits for the disk.
+class FolderLoader {
+public:
+    FolderLoader() = default;
+    ~FolderLoader() { cancel(); }
+    FolderLoader(const FolderLoader&) = delete;
+    FolderLoader& operator=(const FolderLoader&) = delete;
+
+    void request(std::string path);  // replaces a request that is still running
+    void cancel() noexcept;
+    [[nodiscard]] bool is_loading() const noexcept { return request_ != nullptr; }
+    // The requested listing, once, as soon as it is there.
+    [[nodiscard]] std::optional<FolderListing> take();
+
+private:
+    struct Request {
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> done{false};
+        FolderListing listing;  // belongs to the thread until `done` is set
+    };
+    std::shared_ptr<Request> request_;
+};
+
+}  // namespace tashdeb
