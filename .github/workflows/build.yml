@@ -89,7 +89,7 @@ jobs:
           $needed = & $dumpbin /nologo /dependents $exe | Select-String '\.dll'
           $needed
           if (-not $needed) { throw "cannot list the DLLs" }
-          if ($needed -match 'vcruntime|msvcp|ucrtbase|api-ms') { throw "needs the Visual C++ runtime" }
+          if ($needed -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw "needs the Visual C++ runtime" }
           New-Item -ItemType Directory -Force dist/tashdeb-windows-x64 | Out-Null
           Copy-Item $exe, build/Release/target_micro.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md `
             dist/tashdeb-windows-x64/
