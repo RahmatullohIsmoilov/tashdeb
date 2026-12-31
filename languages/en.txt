@@ -167,10 +167,17 @@ click_bit = Click to run until this bit flips
 
 # ---- The window behind "..." ----
 choose_program = Choose a program
+# Back and forward through the folders that were open before. Keep the names of the keys.
+back = Back
+back_tip = Go back to the last folder (Alt+Left or Backspace)
+forward = Forward
+forward_tip = Go forward again (Alt+Right)
 up = Up
+up_tip = Go to the folder above (Alt+Up)
 home = Home
 drives = Drives
-filter_hint = Type a part of the name
+# The hint inside the search field. Keep Ctrl+F.
+filter_hint = Search in this folder (Ctrl+F)
 open = Open
 cancel = Cancel
 opening_folder = Opening the folder...

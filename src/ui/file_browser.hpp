@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tashdeb {
@@ -32,13 +33,26 @@ public:
     [[nodiscard]] const FolderEntry* selected() const noexcept;
 
 private:
+    // A folder that was open, and what was highlighted in it.
+    struct Visit {
+        std::string folder;
+        std::string selected;
+    };
+
     void go_to(const std::string& path, std::string select = {});
     void go_up();
+    [[nodiscard]] bool can_go(int steps) const noexcept;
+    void go_through_history(int steps);  // -1 = back, 1 = forward
+    void remember_selected();
+    void load(const std::string& path, std::string select);
+    void receive_visit();
     void forget();
     void receive_listing();
     void apply_filter();
     void select(std::size_t row);
     void handle_keys();
+    void handle_letters();
+    void jump_to(std::string_view letter);
     void draw_places();
     [[nodiscard]] bool draw_entries(float height);  // true after a double-click
     void draw_status() const;
@@ -54,6 +68,12 @@ private:
     std::size_t selected_ = kNone;   // index in rows_
     std::string select_next_;        // the name to highlight in the next listing
     std::array<char, 128> filter_{};
+    bool is_searching_ = false;      // the filter field has the keyboard, not the list
+    std::string typed_;              // the letters that were pressed one after the other
+    float seconds_since_letter_ = 0;
+    std::vector<Visit> history_;
+    std::size_t position_ = 0;       // in history_, of the folder that is or will be shown
+    bool is_new_visit_ = true;       // and not a step through the history
     int visit_ = 0;  // every folder has a filter field of its own, which starts empty
     float seconds_loading_ = 0;
     bool is_open_ = false;

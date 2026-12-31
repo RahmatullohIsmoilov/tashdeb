@@ -136,7 +136,12 @@
     X(bit_now, 1) \
     X(click_bit, 0) \
     X(choose_program, 0) \
+    X(back, 0) \
+    X(back_tip, 0) \
+    X(forward, 0) \
+    X(forward_tip, 0) \
     X(up, 0) \
+    X(up_tip, 0) \
     X(home, 0) \
     X(drives, 0) \
     X(filter_hint, 0) \

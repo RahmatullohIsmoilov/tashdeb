@@ -5,6 +5,7 @@
 #include "ui/outside_text.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>  // ImTextCharToUtf8
 
 #include <algorithm>
 #include <string_view>
@@ -12,6 +13,9 @@
 
 namespace tashdeb {
 namespace {
+
+constexpr ImGuiMouseButton kMouseBack = 3;  // the buttons at the side of a mouse
+constexpr ImGuiMouseButton kMouseForward = 4;
 
 // Draws the end of a long path on one line, because the end says more than the start.
 void draw_path(std::string_view path, FontFallback& fonts) {
@@ -67,9 +71,60 @@ void FileBrowser::forget() {
     listing_ = {};  // a big folder should not take memory while nobody looks at it
     rows_ = {};
     selected_ = kNone;
+    history_ = {};
+    position_ = 0;
+    typed_.clear();
 }
 
 void FileBrowser::go_to(const std::string& path, std::string select) {
+    remember_selected();
+    is_new_visit_ = true;
+    load(path, std::move(select));
+}
+
+bool FileBrowser::can_go(int steps) const noexcept {
+    return steps < 0 ? position_ > 0 : position_ + 1 < history_.size();
+}
+
+void FileBrowser::go_through_history(int steps) {
+    if (!can_go(steps)) {
+        return;
+    }
+    remember_selected();
+    position_ = steps < 0 ? position_ - 1 : position_ + 1;
+    is_new_visit_ = false;
+    load(history_[position_].folder, history_[position_].selected);
+}
+
+void FileBrowser::remember_selected() {
+    // While another folder is loading, the list still shows the one before.
+    if (position_ < history_.size() && history_[position_].folder == listing_.folder) {
+        const FolderEntry* entry = selected();
+        history_[position_].selected = entry != nullptr ? entry->name : std::string();
+    }
+}
+
+// The history changes when a new folder arrives, because only then its path is certain.
+void FileBrowser::receive_visit() {
+    constexpr std::size_t kMaxVisits = 100;
+    if (is_new_visit_ && !history_.empty() && history_[position_].folder == listing_.folder) {
+        return;  // the same folder again
+    }
+    if (is_new_visit_) {
+        if (!history_.empty()) {
+            history_.resize(position_ + 1);
+        }
+        if (history_.size() == kMaxVisits) {
+            history_.erase(history_.begin());
+        }
+        history_.push_back({listing_.folder, {}});
+        position_ = history_.size() - 1;
+    } else {
+        history_[position_].folder = listing_.folder;  // it may have been deleted meanwhile
+    }
+}
+
+void FileBrowser::load(const std::string& path, std::string select) {
     loader_.request(path);
     select_next_ = std::move(select);
     seconds_loading_ = 0;
@@ -92,9 +147,10 @@ void FileBrowser::receive_listing() {
         return;
     }
     listing_ = std::move(*arrived);
+    receive_visit();
+    typed_.clear();
     filter_[0] = '\0';
     ++visit_;
-    focus_filter_ = true;
     path_too_long_ = false;
     rows_.clear();
     rows_.reserve(listing_.entries.size());  // so typing does not allocate
@@ -144,7 +200,20 @@ std::optional<std::string> FileBrowser::confirm() {
 }
 
 void FileBrowser::handle_keys() {
-    if (rows_.empty()) {
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)) {
+        focus_filter_ = true;
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_LeftArrow) ||
+        ImGui::IsMouseClicked(kMouseBack) ||
+        (!is_searching_ && ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) {
+        go_through_history(-1);
+    } else if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_RightArrow) ||
+               ImGui::IsMouseClicked(kMouseForward)) {
+        go_through_history(1);
+    } else if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_UpArrow)) {
+        go_up();
+    }
+    if (rows_.empty() || ImGui::GetIO().KeyAlt) {
         return;
     }
     const std::size_t last = rows_.size() - 1;
@@ -156,13 +225,75 @@ void FileBrowser::handle_keys() {
     }
 }
 
+// Letters go to the list as long as nobody uses the search field. They arrive as text, so
+// they work with every keyboard layout.
+void FileBrowser::handle_letters() {
+    const ImGuiIO& io = ImGui::GetIO();
+    seconds_since_letter_ += io.DeltaTime;
+    if (is_searching_ || (io.KeyCtrl != io.KeyAlt)) {  // both together are AltGr
+        return;
+    }
+    for (const ImWchar code : io.InputQueueCharacters) {
+        if (code >= 0x20 && code != 0x7F) {
+            std::array<char, 5> letter{};
+            ImTextCharToUtf8(letter.data(), code);
+            jump_to(letter.data());
+        }
+    }
+}
+
+// The same letter again goes on to the next name with it. Different letters within a
+// second are the start of one name.
+void FileBrowser::jump_to(std::string_view letter) {
+    constexpr float kPause = 1.0F;
+    constexpr std::size_t kMaxTyped = 256;
+    if (seconds_since_letter_ > kPause || typed_.size() > kMaxTyped) {
+        typed_.clear();
+    }
+    seconds_since_letter_ = 0;
+    if (typed_.empty() && letter == " ") {
+        return;
+    }
+    const std::string small = small_letters(std::string(letter));
+    const bool is_first = typed_.empty();
+    const bool is_repeated = typed_ == small;
+    if (!is_repeated) {
+        typed_ += small;
+    }
+    const std::size_t count = rows_.size();
+    // A longer start may still fit the name that is highlighted.
+    const std::size_t begin =
+        selected_ == kNone ? 0 : selected_ + (is_first || is_repeated ? 1 : 0);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t row = (begin + i) % count;
+        if (listing_.entries[rows_[row]].key.starts_with(typed_)) {
+            select(row);
+            return;
+        }
+    }
+}
+
 void FileBrowser::draw_places() {
-    ImGui::BeginDisabled(!listing_.parent);
-    if (ImGui::Button(tr_label(Text::up))) {
+    const auto place = [](Text label, Text tip, bool is_enabled) {
+        ImGui::BeginDisabled(!is_enabled);
+        const bool is_pressed = ImGui::Button(tr_label(label));
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal |
+                                 ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", tr(tip));
+        }
+        ImGui::SameLine();
+        return is_pressed;
+    };
+    if (place(Text::back, Text::back_tip, can_go(-1))) {
+        go_through_history(-1);
+    }
+    if (place(Text::forward, Text::forward_tip, can_go(1))) {
+        go_through_history(1);
+    }
+    if (place(Text::up, Text::up_tip, listing_.parent.has_value())) {
         go_up();
     }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
     if (ImGui::Button(tr_label(Text::home))) {
         go_to(kHomeFolder);
     }
@@ -265,9 +396,11 @@ std::optional<std::string> FileBrowser::draw() {
         fonts_.need(filter_.data());
         apply_filter();
     }
+    is_searching_ = ImGui::IsItemActive();
     ImGui::PopID();
 
     handle_keys();
+    handle_letters();
     bool is_confirmed = draw_entries(-ImGui::GetFrameHeightWithSpacing());
 
     const float padding = ImGui::GetStyle().FramePadding.x * 2;

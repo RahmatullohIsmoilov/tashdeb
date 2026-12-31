@@ -134,6 +134,13 @@ struct Interface {
         ImGui::GetIO().AddKeyEvent(key, false);
         frame();
     }
+    void press_with(ImGuiKey modifier, ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(modifier, true);
+        frame();
+        press(key);
+        ImGui::GetIO().AddKeyEvent(modifier, false);
+        frame();
+    }
     void click(ImVec2 position) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(position.x, position.y);
@@ -767,6 +774,7 @@ void test_file_browser() {
     app.press(ImGuiKey_Escape);
     app.click(browse);
     REQUIRE(app.frames_until(loaded));
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_F);
     type("DAS");  // Latin letters find nothing in Cyrillic
     CHECK(browser.selected() == nullptr);
     app.press(ImGuiKey_Enter);
@@ -774,6 +782,7 @@ void test_file_browser() {
     app.press(ImGuiKey_Escape);
     app.click(browse);
     REQUIRE(app.frames_until(loaded));
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_F);
     type(reinterpret_cast<const char*>(u8"аСТ"));  // capital letters make no difference
     CHECK(selected() == kPrograms);
     app.press(ImGuiKey_Enter);
@@ -840,6 +849,142 @@ std::string repeated(const char8_t* text, int count) {
         result += utf8(text);
     }
     return result;
+}
+
+// Back and Forward, and letters that jump to a name while nobody searches.
+void test_browser_keys() {
+    const ProgramFolder folder;
+    namespace fs = std::filesystem;
+    for (const char8_t* name : {u8"names", u8"New folder", u8"nine", u8"مرحبا", u8"中文", u8"한국어",
+                                u8"Қадам"}) {
+        fs::create_directories(folder.root / "many" / name);
+    }
+    fs::create_directories(folder.root / "many" / "names" / "deep");
+    const std::string many = join_path(folder.text, "many");
+    Interface app;
+    ImGuiIO& io = ImGui::GetIO();
+    const FileBrowser& browser = app.ui.browser();
+    const auto selected = [&] {
+        return browser.selected() != nullptr ? browser.selected()->name : std::string();
+    };
+    const auto wait = [&] { return app.frames_until([&] { return !browser.is_loading(); }); };
+    const auto type = [&](const std::string& text) {
+        io.AddInputCharactersUTF8(text.c_str());
+        app.frame();
+        app.frame();
+    };
+    const auto pause = [&] {
+        for (int i = 0; i < 70; ++i) {
+            app.frame();
+        }
+    };
+    app.ui.launch(join_path(many, "none"));
+    REQUIRE(app.settle());
+    app.click(button_places().first);
+    REQUIRE(wait());
+    REQUIRE(browser.listing().folder == many);
+
+    type("n");
+    CHECK(selected() == "names");
+    CHECK(browser.listing().entries.size() == 7);
+    type("N");  // the same letter goes on, and starts again behind the last one
+    CHECK(selected() == "New folder");
+    type("n");
+    CHECK(selected() == "nine");
+    type("n");
+    CHECK(selected() == "names");
+    pause();
+    type("new f");  // the start of a name, with a space in it
+    CHECK(selected() == "New folder");
+    pause();
+    type("x");  // nothing begins with it
+    CHECK(selected() == "New folder");
+    for (const auto& [letter, name] : {std::pair{u8"м", u8"New folder"}, {u8"م", u8"مرحبا"},
+                                       {u8"қ", u8"Қадам"}, {u8"中", u8"中文"}, {u8"한", u8"한국어"}}) {
+        pause();
+        type(utf8(letter));
+        CHECK(selected() == utf8(name));
+    }
+    pause();
+    type("n");
+    const std::uint64_t before = t_allocations;
+    pause();
+    CHECK(t_allocations == before);
+
+    // Into "names" and "deep", and through the history with every key.
+    app.press(ImGuiKey_Enter);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == join_path(many, "names"));
+    type("d");
+    app.press(ImGuiKey_Enter);
+    REQUIRE(wait());
+    const std::string deep = join_path(join_path(many, "names"), "deep");
+    CHECK(browser.listing().folder == deep);
+    app.press_with(ImGuiMod_Alt, ImGuiKey_RightArrow);  // there is nothing yet
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == deep);
+    app.press(ImGuiKey_Backspace);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == join_path(many, "names"));
+    CHECK(selected() == "deep");
+    app.press_with(ImGuiMod_Alt, ImGuiKey_LeftArrow);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+    CHECK(selected() == "names");
+    app.press(ImGuiKey_Backspace);  // the first one
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+    const auto side_button = [&](int button) {
+        io.AddMouseButtonEvent(button, true);
+        app.frame();
+        io.AddMouseButtonEvent(button, false);
+        app.frame();
+    };
+    side_button(4);
+    side_button(4);  // without waiting in between
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == deep);
+    side_button(3);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == join_path(many, "names"));
+
+    // The buttons themselves. Back is the first one in the window.
+    const ImGuiWindow* window = ImGui::GetTopMostPopupModal();
+    REQUIRE(window != nullptr);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 back{window->Pos.x + style.WindowPadding.x + 10,
+                      window->Pos.y + window->TitleBarHeight + style.WindowPadding.y + 10};
+    const ImVec2 forward{back.x + ImGui::CalcTextSize(tr(Text::back)).x +
+                             style.FramePadding.x * 2 + style.ItemSpacing.x,
+                         back.y};
+    app.click(back);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+    app.click(forward);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == join_path(many, "names"));
+
+    // A new way drops what was in front, and a folder may be gone by now.
+    app.press_with(ImGuiMod_Alt, ImGuiKey_UpArrow);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+    app.press_with(ImGuiMod_Alt, ImGuiKey_RightArrow);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+    fs::remove_all(folder.root / "many" / "names");
+    app.press(ImGuiKey_Backspace);
+    REQUIRE(wait());
+    CHECK(browser.listing().folder == many);
+
+    // In the search field the same keys only edit the text.
+    app.press_with(ImGuiMod_Ctrl, ImGuiKey_F);
+    type("ni");
+    CHECK(selected() == "nine");
+    app.press(ImGuiKey_Backspace);
+    CHECK(browser.listing().folder == many);
+    CHECK(browser.is_open());
+    app.press(ImGuiKey_Escape);
+    CHECK(!browser.is_open());
 }
 
 // The order on the screen. The expected texts come from the Unicode algorithm.
@@ -1429,6 +1574,7 @@ constexpr TestCase kTests[] = {
     {"flow_frames_are_cheap", test_flow_frames_are_cheap},
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
+    {"browser_keys", test_browser_keys},
     {"other_alphabets", test_other_alphabets},
     {"text_order", test_text_order},
     {"safe_text", test_safe_text},
