@@ -708,18 +708,20 @@ void AppUi::draw_transport_row() {
 
 void AppUi::draw_timeline_row() {
     const std::uint64_t kept = std::min<std::uint64_t>(total_, timeline_.capacity());
-    const std::uint64_t first = total_ - kept;
-    const std::uint64_t last = std::max<std::uint64_t>(total_, 1);
-    std::uint64_t position = cursor_.value_or(total_);
+    // Dear ImGui widens the handle of a slider over few whole numbers, up to half the row.
+    // With a double it stays narrow. The format rounds to whole steps, exact up to 2^53.
+    const auto first = static_cast<double>(total_ - kept);
+    const auto last = static_cast<double>(std::max<std::uint64_t>(total_, 1));
+    auto position = static_cast<double>(cursor_.value_or(total_));
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Timeline");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
     ImGui::BeginDisabled(is_busy_ || total_ == 0);
-    if (ImGui::SliderScalar("##timeline", ImGuiDataType_U64, &position, &first, &last,
-                            "after step %" PRIu64,
+    if (ImGui::SliderScalar("##timeline", ImGuiDataType_Double, &position, &first, &last,
+                            "after step %.0f",
                             ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-        seek(position);
+        seek(static_cast<std::uint64_t>(position));
     }
     ImGui::EndDisabled();
     if (!ImGui::IsItemActive()) {

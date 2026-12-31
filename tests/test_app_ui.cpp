@@ -430,7 +430,7 @@ void test_timeline_slider() {
     app.frame();
     std::uint64_t moves = 0;
     std::uint64_t last_rip = app.reg(RegisterId::RIP);
-    for (float x = 1380; x > 100; x -= 20) {
+    for (float x = 1380; x > 80; x -= 20) {
         io.AddMousePosEvent(x, y);
         app.frame();
         moves += app.reg(RegisterId::RIP) != last_rip ? 1 : 0;
