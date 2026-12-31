@@ -5,7 +5,10 @@
 #include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/language.hpp"
+#include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -86,7 +89,10 @@ struct Interface {
         apply_theme(scale);
         frame();
     }
-    ~Interface() { ImGui::DestroyContext(); }
+    ~Interface() {
+        ImGui::DestroyContext();
+        (void)use_language("en", nullptr);
+    }
     Interface(const Interface&) = delete;
     Interface& operator=(const Interface&) = delete;
 
@@ -826,10 +832,50 @@ void test_file_browser() {
     CHECK(browser.listing().entries.empty());
 }
 
+std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
+
+std::string repeated(const char8_t* text, int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+        result += utf8(text);
+    }
+    return result;
+}
+
+// The order on the screen. The expected texts come from the Unicode algorithm.
+void test_text_order() {
+    std::array<char, 1536> out{};
+    const auto order = [&](const char8_t* text) {
+        return std::string(out.data(), order_text(utf8(text), out, [](unsigned int) { return true; }));
+    };
+    CHECK(order(u8"plain/né 中文.exe") == utf8(u8"plain/né 中文.exe"));
+    CHECK(!has_right_to_left(utf8(u8"né 中文")) && has_right_to_left(utf8(u8"a ש")));
+    CHECK(order(u8"\u05D0\u05D1 12.exe") == utf8(u8"12 \u05D1\u05D0.exe"));
+    // BEH joins on both sides, ALEF only to the letter in front of it.
+    CHECK(order(u8"\u0628\u0628\u0628\u0627\u0628") ==
+          utf8(u8"\uFE8F\uFE8E\uFE92\uFE92\uFE91"));
+    CHECK(order(u8"\u0644\u0627") == utf8(u8"\uFEFB"));        // LAM and ALEF share a form
+    CHECK(order(u8"\u0628\u0644\u0627") == utf8(u8"\uFEFC\uFE91"));
+    CHECK(order(u8"\u0628\u200C\u0628") == utf8(u8"\uFE8F\uFE8F"));  // kept apart
+    CHECK(order(u8"\u0628\u064E\u0628") == utf8(u8"\uFE90\uFE91\u064E"));  // the mark stays
+    CHECK(order(u8"\u05D0 (\u05D1)") == utf8(u8"(\u05D1) \u05D0"));
+    CHECK(order(u8"\u0628 12-34") == utf8(u8"34-12 \uFE8F"));
+    CHECK(order(u8"\uE000 \u05D0") == utf8(u8"\uE000 \u05D0"));
+    CHECK(order(u8"/\u05D0\u05D1/\u05D2\u05D3/") ==
+          utf8(u8"/\u05D1\u05D0/\u05D3\u05D2/"));  // folders keep their order
+    CHECK(order_text(utf8(u8"\u0628\u0628"), out, [](unsigned int) { return false; }) == 4);
+    for (std::size_t size = 1; size < 9; ++size) {
+        out.fill('#');
+        CHECK(order_text(utf8(u8"\u0628\u0628\u0628"), std::span(out).first(size),
+                         [](unsigned int) { return true; }) < size);
+        CHECK(out[size] == '#');
+    }
+}
+
 // Letters that the built-in font lacks come from a font of the system, once they appear.
 void test_other_alphabets() {
-    const bool has_font = std::ranges::any_of(system_font_files(), [](const std::string& file) {
-        return std::filesystem::exists(file);
+    const bool has_font = std::ranges::any_of(system_fonts(), [](const SystemFont& font) {
+        return std::filesystem::exists(font.file);
     });
 #ifdef _WIN32
     CHECK(has_font);
@@ -839,30 +885,38 @@ void test_other_alphabets() {
     CHECK(!font->IsGlyphInFont(0x049B));
     REQUIRE(app.launch(g_micro));
     CHECK(font->Sources.Size == 1);  // nothing is loaded without a need
-    app.ui.launch(reinterpret_cast<const char*>(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ"));
+    app.ui.launch(utf8(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ/مرحبا/שלום/中文/日本語/한국어"));
     REQUIRE(app.settle());
     if (!has_font) {
         std::printf("  skipped: this system has none of the fonts\n");
         return;
     }
-    for (const char32_t c : U"Дастурларқўғҳʻαβγ") {
-        CHECK(c == 0 || font->IsGlyphInFont(static_cast<ImWchar>(c)));
-    }
+    const auto missing = [&](std::u32string_view letters) {
+        return std::ranges::count_if(letters, [&](char32_t c) {
+            return !font->IsGlyphInFont(static_cast<ImWchar>(c));
+        });
+    };
+    CHECK(missing(U"Дастурларқўғҳʻαβγ") == 0);
     CHECK(font->IsGlyphInFont('A'));
+#ifdef _WIN32
+    constexpr bool kHasAll = true;
+#else
+    const bool kHasAll = std::ranges::any_of(system_fonts(), [](const SystemFont& candidate) {
+        return candidate.scale > 1 && std::filesystem::exists(candidate.file);
+    });
+#endif
+    if (kHasAll) {
+        CHECK(missing(U"中文程序简体繁體日本語プログラムひらがな한국어") == 0);
+    } else {
+        std::printf("  no Chinese font here\n");
+    }
+    // The joined forms as well, not only the letters.
+    CHECK(missing(U"\uFEE3\uFEAE\uFEA3\uFE92\uFE8E\uFEFB\uFEFC\uFB58\uFB94\uFBFE") == 0);
+    CHECK(missing(U"שלום") == 0);
     app.ui.launch("\xFF\xD0");  // not valid text
     REQUIRE(app.settle());
-    app.ui.launch(reinterpret_cast<const char*>(u8"/日本"));  // no font has it: still no crash
+    app.ui.launch(utf8(u8"/\u1200\U00013000"));  // whatever no font has: still no crash
     REQUIRE(app.settle());
-}
-
-std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
-
-std::string repeated(const char8_t* text, int count) {
-    std::string result;
-    for (int i = 0; i < count; ++i) {
-        result += utf8(text);
-    }
-    return result;
 }
 
 void test_safe_text() {
@@ -878,6 +932,8 @@ void test_safe_text() {
     CHECK(safe("a\nb\tc\x1B[31m\x7F") == "a?b?c?[31m?");
     CHECK(safe(utf8(u8"x\u202Egpj.exe")) == "x?gpj.exe");  // would read as "xexe.jpg"
     CHECK(safe(utf8(u8"a\u200B\uFEFF\u2066b")) == "a???b");
+    CHECK(safe(utf8(u8"a\u200Cb \u0627\u200C\u0628")) == utf8(u8"a?b \u0627?\u0628"));
+    CHECK(safe(utf8(u8"\u06CC\u200C\u062E")) == utf8(u8"\u06CC\u200C\u062E"));  // Persian
     CHECK(safe("a" + repeated(u8"\u0301", 200) + "b") == utf8(u8"a\u0301\u0301?b"));
     CHECK(safe(utf8(u8"\u0645") + repeated(u8"\u064B\u0651", 200)) ==
           utf8(u8"\u0645\u064B\u0651?"));
@@ -973,6 +1029,44 @@ void test_text_bombs() {
     CHECK(texture->Width * texture->Height <= 2048 * 2048);
 }
 
+// Nobody has names with every Chinese character, but the memory for them must end.
+void test_letter_cache() {
+    Interface app;
+    FontFallback fonts;
+    int largest = 0;
+    int frames = 0;
+    for (unsigned int code = 0x4E00; code + 200 < 0x9FA0; ++frames) {
+        app.ui.prepare_frame();
+        fonts.load();
+        ImGui::GetIO().DeltaTime = 0.1F;
+        ImGui::NewFrame();
+        for (int line = 0; line < 4; ++line) {
+            std::string text;
+            for (int i = 0; i < 50; ++i, ++code) {
+                std::array<char, 5> bytes{};
+                ImTextCharToUtf8(bytes.data(), code);
+                text += bytes.data();
+            }
+            OutsideText(text, fonts).item(~0U);
+        }
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            } else if (texture->Status != ImTextureStatus_Destroyed) {
+                texture->SetTexID(1);
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+        const ImTextureData* texture = ImGui::GetIO().Fonts->TexData;
+        largest = std::max(largest, texture->Width * texture->Height);
+    }
+    std::printf("  at most %d pixels in %d frames\n", largest, frames);
+    CHECK(largest <= 2048 * 2048);
+    ImGui::GetIO().Fonts->Clear();  // before the files that `fonts` holds are closed
+}
+
 void test_huge_folder() {
     const ProgramFolder folder;
     std::atomic<bool> cancelled = false;
@@ -989,6 +1083,218 @@ void test_huge_folder() {
     const std::chrono::duration<double, std::milli> spent =
         std::chrono::steady_clock::now() - start;
     std::printf("  the slowest search takes %.1f ms\n", spent.count());
+}
+
+const char* text_at_index(std::size_t i) { return tr(static_cast<Text>(i)); }
+
+// Every file in languages/ must be good, and English must be complete.
+void test_language_files() {
+    CHECK(current_language().code == "en" && current_language().name == "English");
+    for (std::size_t i = 0; i < kTextCount; ++i) {
+        const std::string_view text = text_at_index(i);
+        std::size_t values = 0;
+        for (std::size_t at = 0; (at = text.find("\xEE\x80", at)) != text.npos; ++at) {
+            ++values;
+        }
+        if (!CHECK(values == kTextValues[i])) {
+            std::printf("  en.txt: %s\n", text_at_index(i));
+        }
+    }
+    for (const LanguageFile& file : embedded_languages()) {
+        const LanguageReport report = check_language(file.content);
+        CHECK(report.problems.empty());
+        for (const std::string& problem : report.problems) {
+            std::printf("  %.*s.txt, %s\n", static_cast<int>(file.code.size()), file.code.data(),
+                        problem.c_str());
+        }
+        CHECK(file.code != "en" || report.missing.empty());
+        std::printf("  %.*s: %zu of %zu texts\n", static_cast<int>(file.code.size()),
+                    file.code.data(), kTextCount - report.missing.size(), kTextCount);
+    }
+    const std::vector<std::string> foreign = {"xx_YY", "xx"};
+    CHECK(best_language(foreign) == "en");
+    CHECK(best_language({}) == "en");
+    add_language("qq", "language = Test");
+    const std::vector<std::string> wanted = {"xx", "qq_ZZ", "en_US"};
+    CHECK(best_language(wanted) == "qq");
+    CHECK(!use_language("none", nullptr));
+    CHECK(current_language().code == "en");
+}
+
+void test_fill_text() {
+    add_language("qq", "\xEF\xBB\xBFlanguage = Test\r\nrewound = 100% {total}: {step}\r\n"
+                       "steps_per_second = 5% {speed}%s\r\nstep_tip = a\\nb\r\nlaunch =\r\n");
+    CHECK(use_language("qq", nullptr));
+    CHECK(current_language().name == "Test");
+    CHECK(std::string(filled<Text::rewound>(3, 7).data()) == "100% 7: 3");  // in its own order
+    CHECK(std::string(slider_format<Text::steps_per_second>("%.1f").data()) == "5%% %.1f%%s");
+    CHECK(std::string(tr(Text::step_tip)) == "a\nb");
+    CHECK(std::string(tr(Text::launch)) == "Launch");  // an empty line is not translated yet
+    CHECK(std::string(tr_label(Text::launch)) == "Launch###launch");
+    CHECK(std::string(filled<Text::reads>("8 bytes", TextValue::hex(255)).data()) ==
+          "Reads 8 bytes at 0xff");
+    CHECK(std::string(filled<Text::steps>(~std::uint64_t{0}).data()) ==
+          "Steps 18446744073709551615");
+    const std::string longest(5000, 'x');  // a value that does not fit is cut
+    CHECK(std::string_view(filled<Text::ended>(longest.c_str()).data()).size() == 1023);
+    const std::string letters = "x" + repeated(u8"ж", 2000);
+    const FilledText cut = filled<Text::step_handler>(letters.c_str());
+    CHECK((static_cast<unsigned char>(std::string_view(cut.data()).back()) & 0xC0U) == 0x80);
+    (void)use_language("en", nullptr);
+}
+
+// Files from strangers: every broken text is reported and stays English.
+void test_broken_languages() {
+    const std::vector<std::string> bad = {
+        "launch",                                    // no "="
+        "no_such_text = x",
+        "steps = without the value",
+        "steps = {count} {count}",
+        "steps = {count} {other}",
+        "steps = {other}",
+        "steps = {count",
+        "steps = count} {count}",
+        "steps = {} {count}",
+        "steps = %s %n {count} ## x",
+        "steps = {count} \\x",
+        "steps = {count} \\",
+        "steps = {count} \x1B[2J",
+        "steps = {count} \xFF\xC0\xAF",
+        utf8(u8"steps = {count} \u202Etxt"),
+        utf8(u8"steps = {count} \u200B"),
+        utf8(u8"steps = {count} \uE001"),            // stands for a value inside of Tashdeb
+        "steps = {count} a" + repeated(u8"\u0301", 9),
+        "steps = {count} " + std::string(100'000, 'x'),
+        "language =\nsteps = x",
+        "language = " + std::string(500, 'x'),
+        std::string(300 * 1024, '\n'),
+        std::string("steps = {count} \0", 17)};
+    const std::string english = filled<Text::steps>(5).data();
+    for (const std::string& line : bad) {
+        const std::string content = "language = Bad\n" + line + "\nstop = Halt";
+        CHECK(!check_language(content).problems.empty());
+        add_language("qq", content);
+        REQUIRE(use_language("qq", nullptr));
+        CHECK(filled<Text::steps>(5).data() == english);
+        CHECK(line.size() > 256 * 1024 || std::string(tr(Text::stop)) == "Halt");
+    }
+    const std::string twice = "language = Bad\nstop = One\nstop = Two";
+    CHECK(check_language(twice).problems.size() == 1);
+    CHECK(check_language(std::string(200'000, 'x') + "=").problems.front().size() < 200);
+    CHECK(check_language(repeated(u8"x\n", 50'000)).problems.size() <= 51);
+
+    // Random damage to the English file. Whatever comes out must draw.
+    const std::string_view good = std::ranges::find(embedded_languages(), "en",
+                                                    &LanguageFile::code)->content;
+    std::uint32_t random = 12345;
+    const auto next = [&random](std::size_t below) {
+        random = random * 1664525 + 1013904223;
+        return static_cast<std::size_t>(random >> 8) % below;
+    };
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    app.press(ImGuiKey_F10);
+    REQUIRE(app.settle());
+    for (int round = 0; round < 200; ++round) {
+        std::string content(good);
+        for (int i = 0; i < 300; ++i) {
+            constexpr std::string_view kNasty = "%{}\\#=n\n\xEE\x80\x81\xD9\x85\xFF\0s ";
+            content[next(content.size())] = kNasty[next(kNasty.size())];
+        }
+        add_language("qq", content);
+        app.ui.set_language("qq");
+        app.frame();
+        app.frame();
+    }
+    CHECK(app.worker.status().state == WorkerState::Stopped);
+}
+
+void test_choose_language() {
+    // Every text three times as long, so that nothing fits where English did, and the same
+    // name for every button.
+    std::string content = "language = Langtest\n";
+    for (const char* name : {"launch", "stop", "step", "rewind", "play", "pause", "collapse_loop",
+                             "bit_trigger", "user_code_only", "microscope", "burst_heat", "stack",
+                             "operand", "canvas_panel", "memory_panel"}) {
+        content += std::string(name) + utf8(u8" = Один Один Один 100% %s\n");
+    }
+    content += "steps_per_second = %d {speed} %n %s\ntimeline_position = %s {step} %n\n";
+    add_language("qq", content);
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    const ImGuiID canvas = ImGui::FindWindowByName("###canvas_panel")->ID;
+    const ImGuiID dock = ImGui::FindWindowByName("###canvas_panel")->DockId;
+    CHECK(dock != 0);
+
+    // The button is in the second row. The popup lists the languages in order.
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+    const float line = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFontSize() +
+                       ImGui::GetStyle().FramePadding.y * 2;
+    const float y = ImGui::GetStyle().WindowPadding.y + line * 1.4F;
+    float x = 1390;
+    for (; x > 900 && context.OpenPopupStack.empty(); x -= 20) {
+        app.click({x, y});
+    }
+    REQUIRE(context.OpenPopupStack.Size == 1);
+    CHECK(app.ui.take_picked_language().empty());
+    app.frame();
+    const ImGuiWindow* popup = context.OpenPopupStack[0].Window;
+    REQUIRE(popup != nullptr);
+    const auto index = std::ranges::find(languages(), "qq", &Language::code) - languages().begin();
+    app.click({popup->Pos.x + 30,
+               popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeight() / 2 +
+                   ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(index)});
+    app.frame();
+    CHECK(current_language().code == "qq");
+    CHECK(app.ui.take_picked_language() == "qq");
+    CHECK(app.ui.take_picked_language().empty());  // once
+    CHECK(ImGui::FindWindowByName("###canvas_panel")->ID == canvas);  // the panels stay
+    CHECK(ImGui::FindWindowByName("###canvas_panel")->DockId == dock);
+
+    // Drawing in another language allocates nothing either, in both views.
+    for (const bool burst : {false, true}) {
+        app.ui.set_mode(burst ? SpeedMode::Burst : SpeedMode::Microscope);
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+        finish_animation(app);
+        for (int i = 0; i < 20; ++i) {
+            app.frame();
+        }
+        const std::uint64_t before = t_allocations;
+        t_expect_none = "another language";
+        for (int i = 0; i < 50; ++i) {
+            app.frame();
+        }
+        t_expect_none = nullptr;
+        CHECK(t_allocations == before);
+    }
+    app.ui.set_language("en");
+    app.frame();
+    CHECK(std::string(tr(Text::launch)) == "Launch");
+}
+
+// A sentence in such a language starts at the right. Values keep their own direction.
+void test_right_to_left_language() {
+    const auto any_glyph = [](unsigned int) { return false; };  // no joined forms
+    std::array<char, 200> out{};
+    const auto sentence = [&](const char8_t* text) {
+        return std::string(out.data(), order_text(utf8(text), out, any_glyph, true));
+    };
+    CHECK(sentence(u8"אבג.") == utf8(u8".גבא"));
+    CHECK(sentence(u8"אב F10 גד") == utf8(u8"דג F10 בא"));
+    CHECK(sentence(u8"F10 אב") == utf8(u8"בא F10"));
+    CHECK(sentence(u8"אב (F10)") == utf8(u8"(F10) בא"));
+    CHECK(sentence(u8"אב 12/גד") == utf8(u8"דג/12 בא"));
+    CHECK(sentence(u8"אב, RAX 5 bit") == utf8(u8"RAX 5 bit ,בא"));
+    CHECK(sentence(u8"Launch it!") == "Launch it!");
+
+    add_language("qq", utf8(u8"language = עברית\nrewound = אב {step} גד {total}.\n"
+                            u8"step_tip = אב\\nגד"));
+    REQUIRE(use_language("qq", any_glyph));
+    CHECK(std::string(filled<Text::rewound>(12, "0x7f").data()) == utf8(u8".0x7f דג 12 בא"));
+    CHECK(std::string(tr(Text::step_tip)) == utf8(u8"בא\nדג"));
+    CHECK(std::string(tr(Text::stop)) == "Stop");
+    (void)use_language("en", nullptr);
 }
 
 // Every size, scale and mouse position must draw without an assertion or a crash.
@@ -1037,9 +1343,16 @@ constexpr TestCase kTests[] = {
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
     {"other_alphabets", test_other_alphabets},
+    {"text_order", test_text_order},
     {"safe_text", test_safe_text},
+    {"letter_cache", test_letter_cache},
     {"text_bombs", test_text_bombs},
     {"huge_folder", test_huge_folder},
+    {"language_files", test_language_files},
+    {"fill_text", test_fill_text},
+    {"broken_languages", test_broken_languages},
+    {"choose_language", test_choose_language},
+    {"right_to_left_language", test_right_to_left_language},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 

@@ -46,7 +46,7 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\tashdeb.exe --target .\build\Release\target_micro.exe
 ```
 
-Everything after the path is passed to the program. You can also start Tashdeb alone, press **...** to choose a program from your folders, and press Launch. The list shows folders and programs only (`.exe` files on Windows, x86_64 ELF programs on Linux). Type a part of a name to find it, or a dot to see hidden folders. Names in Cyrillic, Greek and other alphabets are drawn with a font of your system.
+Everything after the path is passed to the program. You can also start Tashdeb alone, press **...** to choose a program from your folders, and press Launch. The list shows folders and programs only (`.exe` files on Windows, x86_64 ELF programs on Linux). Type a part of a name to find it, or a dot to see hidden folders. Names in Cyrillic, Greek, Arabic, Hebrew, Chinese, Japanese and Korean are drawn with the fonts of your system. On Linux, Chinese, Japanese and Korean need the package `fonts-noto-cjk`, which Ubuntu Desktop usually has.
 
 | Key | Action |
 |---|---|
@@ -62,6 +62,7 @@ Everything after the path is passed to the program. You can also start Tashdeb a
 - **User Code Only** runs library functions such as `printf` at full speed and stops right behind the call. It is on by default. Switch it off to step through library code as well.
 - **Collapse Loop** runs to the end of a loop at full speed. It lights up on the jump back to the start of a loop and on `REP` instructions.
 - **Bit-Trigger** runs until a bit flips or has a value, a flag changes, or `RIP` reaches an address.
+- **Language** changes the language of the window. Tashdeb starts in the language of your system if it has a translation, and remembers what you pick. Only English is there so far. [Add yours](languages/README.md): it is one text file, and you do not need to know C++.
 - Amber marks the bits that the last instruction changed.
 
 Tashdeb needs OpenGL 3.3. If a virtual machine does not offer it, start Tashdeb with `LIBGL_ALWAYS_SOFTWARE=1` in front of the command. If the text has the wrong size, add `--scale 1.5` before `--target`.

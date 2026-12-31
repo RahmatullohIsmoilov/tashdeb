@@ -2,6 +2,7 @@
 #include "backend/debug_worker.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/language.hpp"
 
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -33,6 +34,7 @@ constexpr Uint64 kIdleAfterMs = 1000;
 struct Options {
     std::string target;
     std::vector<std::string> target_args;
+    std::string language_file;  // a translation to try
     float scale = 0;  // 0 = ask the system
     bool show_version = false;
     bool show_help = false;
@@ -40,7 +42,8 @@ struct Options {
 
 void print_usage() {
     std::printf(
-        "usage: tashdeb [--scale <factor>] [--target <path> [arguments of the target...]]\n"
+        "usage: tashdeb [--scale <factor>] [--language-file <file>]\n"
+        "               [--target <path> [arguments of the target...]]\n"
         "       tashdeb --version\n");
 }
 
@@ -58,6 +61,8 @@ std::optional<Options> parse_options(int argc, char** argv) {
                 std::fprintf(stderr, "tashdeb: --scale takes a number from 0.5 to 4\n");
                 return std::nullopt;
             }
+        } else if (option == "--language-file" && i + 1 < argc) {
+            options.language_file = argv[++i];
         } else if (option == "--target" && i + 1 < argc) {
             options.target = argv[i + 1];
             options.target_args.assign(argv + i + 2, argv + argc);
@@ -86,6 +91,80 @@ void print_versions() {
         std::printf(" %s", SDL_GetVideoDriver(i));
     }
     std::printf("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Language
+// ---------------------------------------------------------------------------
+
+struct SdlFree {
+    void operator()(void* memory) const { SDL_free(memory); }
+};
+
+std::optional<std::string> read_file(const std::string& path) {
+    std::size_t size = 0;
+    const std::unique_ptr<void, SdlFree> content(SDL_LoadFile(path.c_str(), &size));
+    if (!content) {
+        return std::nullopt;
+    }
+    return std::string(static_cast<const char*>(content.get()), size);
+}
+
+// The file that keeps the choice of the user: %APPDATA%\tashdeb\language.txt on Windows,
+// ~/.local/share/tashdeb/language.txt on Linux. Empty if there is no such place.
+std::string language_setting() {
+    const std::unique_ptr<char, SdlFree> folder(SDL_GetPrefPath(nullptr, "tashdeb"));
+    return folder ? std::string(folder.get()) + "language.txt" : std::string();
+}
+
+void save_language(const std::string& code) {
+    const std::string path = language_setting();
+    SDL_RWops* file = path.empty() ? nullptr : SDL_RWFromFile(path.c_str(), "wb");
+    const bool is_written =
+        file != nullptr && SDL_RWwrite(file, code.data(), 1, code.size()) == code.size();
+    if ((file != nullptr && SDL_RWclose(file) != 0) || !is_written) {
+        std::fprintf(stderr, "tashdeb: cannot save the language: %s\n", SDL_GetError());
+    }
+}
+
+// The one the user picked before, or else the first one of the system that there is.
+std::string first_language() {
+    if (const auto saved = read_file(language_setting())) {
+        const auto& known = languages();
+        if (std::ranges::find(known, *saved, &Language::code) != known.end()) {
+            return *saved;
+        }
+    }
+    std::vector<std::string> preferred;
+    const std::unique_ptr<SDL_Locale, SdlFree> locales(SDL_GetPreferredLocales());
+    for (const SDL_Locale* locale = locales.get(); locale != nullptr && locale->language != nullptr;
+         ++locale) {
+        preferred.push_back(locale->language +
+                            (locale->country != nullptr ? "_" + std::string(locale->country) : ""));
+    }
+    return best_language(preferred);
+}
+
+// Tells a translator what is wrong with the file and shows the rest of it.
+std::optional<std::string> try_language_file(const std::string& path) {
+    auto content = read_file(path);
+    if (!content) {
+        std::fprintf(stderr, "tashdeb: cannot read '%s'\n", path.c_str());
+        return std::nullopt;
+    }
+    const LanguageReport report = check_language(*content);
+    for (const std::string& problem : report.problems) {
+        std::printf("%s\n", problem.c_str());
+    }
+    for (const std::string_view name : report.missing) {
+        std::printf("not translated: %.*s\n", static_cast<int>(name.size()), name.data());
+    }
+    std::printf("%zu problems, %zu of %zu texts translated\n", report.problems.size(),
+                kTextCount - report.missing.size(), kTextCount);
+    std::fflush(stdout);
+    std::string code = "file";  // not the name of any language, so none is replaced
+    add_language(code, std::move(*content));
+    return code;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +439,14 @@ int run(const Options& options) {
     // operating system then ends the target as well.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     const SdlSession sdl;
+    std::string language;
+    if (options.language_file.empty()) {
+        language = first_language();
+    } else if (const auto code = try_language_file(options.language_file)) {
+        language = *code;
+    } else {
+        return 2;
+    }
     const GlWindow target = open_window_on_any_display(options.scale);
     if (!target.context) {
         return report_no_window();
@@ -381,6 +468,9 @@ int run(const Options& options) {
     TraceTimeline timeline;
     DebugWorker worker(timeline);
     AppUi ui(worker, timeline);
+    if (language != "en") {
+        ui.set_language(language);
+    }
     if (!options.target.empty()) {
         ui.launch(options.target, options.target_args);
     }
@@ -425,6 +515,9 @@ int run(const Options& options) {
         begin_frame(window, std::exchange(was_idle, false));
         ui.draw();
         end_frame(window);
+        if (const std::string picked = ui.take_picked_language(); !picked.empty()) {
+            save_language(picked);
+        }
         pacer.wait();
     }
 }

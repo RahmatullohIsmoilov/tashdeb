@@ -150,7 +150,7 @@ tashdeb_embed_languages("${CMAKE_CURRENT_SOURCE_DIR}/languages" "${TASHDEB_LANGU
 add_library(tashdeb_ui STATIC
   src/ui/app_ui.cpp src/ui/bit_canvas.cpp src/ui/file_browser.cpp
   src/ui/font_fallback.cpp src/ui/safe_text.cpp src/ui/language.cpp
-  "${TASHDEB_LANGUAGES_SOURCE}")
+  src/ui/text_order.cpp src/ui/outside_text.cpp "${TASHDEB_LANGUAGES_SOURCE}")
 tashdeb_warnings(tashdeb_ui)
 target_link_libraries(tashdeb_ui PUBLIC tashdeb_engine)
 target_include_directories(tashdeb_ui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")

@@ -13,4 +13,7 @@ namespace tashdeb {
 // ends in "...". Returns the length without the zero.
 std::size_t safe_text(std::string_view text, std::span<char> out);
 
+// True for accents and other marks that are drawn over the letter in front of them.
+[[nodiscard]] bool is_mark(unsigned int code);
+
 }  // namespace tashdeb

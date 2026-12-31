@@ -58,14 +58,14 @@ struct LanguageReport {
 // Adds a language, or replaces the one with this code.
 void add_language(std::string code, std::string content);
 
+// Every letter of the language that is not ASCII, once, to load a font for them.
+[[nodiscard]] std::string language_letters(std::string_view code);
 // Pointers from tr() and tr_label() are invalid afterwards, so call it between two frames.
-// False if there is no such language; the current one stays then.
-bool use_language(std::string_view code);
+// False if there is no such language; the current one stays then. `has_glyph` is the one
+// of order_text(), so the font has to be loaded before.
+bool use_language(std::string_view code, bool (*has_glyph)(unsigned int code));
 // The first of the user's languages, such as "pt_BR", "uz", that Tashdeb has. Else "en".
 [[nodiscard]] std::string best_language(std::span<const std::string> preferred);
-
-// Every character of the current language that is not ASCII, in some order.
-[[nodiscard]] std::string_view language_letters();
 
 // A text without values.
 [[nodiscard]] const char* tr(Text text);

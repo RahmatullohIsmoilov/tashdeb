@@ -1,6 +1,7 @@
 #include "ui/language.hpp"
 
 #include "ui/safe_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -34,7 +35,6 @@ struct LoadedText {
 };
 struct LoadedLanguage {
     std::string storage;
-    std::string letters;  // every one that is not ASCII, once
     std::array<LoadedText, kTextCount> texts{};
 };
 
@@ -44,6 +44,8 @@ std::string_view trimmed(std::string_view text) {
                ? std::string_view{}
                : text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
 }
+
+bool is_inside_letter(char c) { return (static_cast<unsigned char>(c) & 0xC0U) == 0x80; }
 
 // Calls use(line number, name, text) for every line that holds a text, and
 // complain(line number, problem) for one that cannot be read.
@@ -247,7 +249,7 @@ public:
         }
     }
 
-    bool use(std::string_view code) {
+    bool use(std::string_view code, bool (*has_glyph)(unsigned int)) {
         const auto found = std::ranges::find(languages_, code, &Language::code);
         if (found == languages_.end()) {
             return false;
@@ -256,11 +258,40 @@ public:
         if (code == "en") {
             texts = english_;
         } else {
-            (void)load(contents_[static_cast<std::size_t>(found - languages_.begin())], texts);
+            (void)load(content_of(*found), texts);
+            const bool right_to_left = has_right_to_left(found->name);
+            for (std::string& text : texts) {
+                text = ordered(text, right_to_left, has_glyph);
+            }
         }
         loaded_ = store(texts);
         current_ = found->code;
         return true;
+    }
+
+    [[nodiscard]] std::string letters(std::string_view code) const {
+        std::string result;
+        const auto found = std::ranges::find(languages_, code, &Language::code);
+        if (found == languages_.end()) {
+            return result;
+        }
+        read_lines(
+            content_of(*found),
+            [&](int, std::string_view, std::string_view text) {
+                for (std::size_t i = 0; i < text.size();) {
+                    std::size_t end = i + 1;
+                    while (end < text.size() && is_inside_letter(text[end])) {
+                        ++end;
+                    }
+                    const std::string_view letter = text.substr(i, end - i);
+                    if (letter.size() > 1 && result.find(letter) == std::string::npos) {
+                        result += letter;
+                    }
+                    i = end;
+                }
+            },
+            [](int, const char*) {});
+        return result;
     }
 
     [[nodiscard]] const std::vector<Language>& all() const { return languages_; }
@@ -270,6 +301,26 @@ public:
     [[nodiscard]] const LoadedLanguage& loaded() const { return loaded_; }
 
 private:
+    [[nodiscard]] const std::string& content_of(const Language& language) const {
+        return contents_[static_cast<std::size_t>(&language - languages_.data())];
+    }
+
+    static std::string ordered(std::string_view text, bool right_to_left,
+                               bool (*has_glyph)(unsigned int)) {
+        std::string result;
+        std::array<char, kMaxTextSize * 2> line;
+        for (;;) {
+            const std::size_t end = std::min(text.find('\n'), text.size());
+            result.append(line.data(),
+                          order_text(text.substr(0, end), line, has_glyph, right_to_left));
+            if (end == text.size()) {
+                return result;
+            }
+            result += '\n';
+            text.remove_prefix(end + 1);
+        }
+    }
+
     static bool is_name(std::string_view text) {
         return !text.empty() && text.size() <= kMaxNameSize && is_safe(text) &&
                text.find("##") == std::string_view::npos;
@@ -279,21 +330,6 @@ private:
     static std::string printable(std::string_view text) {
         std::array<char, 64> safe;
         return {safe.data(), safe_text(text, safe)};
-    }
-
-    static void add_letters(std::string_view text, std::string& letters) {
-        for (std::size_t i = 0; i < text.size();) {
-            std::size_t end = i + 1;
-            while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80) {
-                ++end;
-            }
-            const std::string_view letter = text.substr(i, end - i);
-            if (letter.size() > 1 && !letter.starts_with(kValueMark) &&
-                letters.find(letter) == std::string::npos) {
-                letters += letter;
-            }
-            i = end;
-        }
     }
 
     static LoadedLanguage store(const std::array<std::string, kTextCount>& texts) {
@@ -312,7 +348,6 @@ private:
             result.storage += "###";
             result.storage += kNames[i];
             result.storage += '\0';
-            add_letters(texts[i], result.letters);
         }
         return result;
     }
@@ -342,7 +377,7 @@ public:
         std::size_t count = std::min(text.size(), out_.size() - 1 - size_);
         if (count < text.size()) {
             is_full_ = true;
-            while (count > 0 && (static_cast<unsigned char>(text[count]) & 0xC0U) == 0x80) {
+            while (count > 0 && is_inside_letter(text[count])) {
                 --count;
             }
         }
@@ -387,7 +422,11 @@ void add_language(std::string code, std::string content) {
     }
 }
 
-bool use_language(std::string_view code) { return catalog().use(code); }
+std::string language_letters(std::string_view code) { return catalog().letters(code); }
+
+bool use_language(std::string_view code, bool (*has_glyph)(unsigned int)) {
+    return catalog().use(code, has_glyph);
+}
 
 std::string best_language(std::span<const std::string> preferred) {
     const auto has = [](std::string_view code) {
@@ -403,8 +442,6 @@ std::string best_language(std::span<const std::string> preferred) {
     }
     return "en";
 }
-
-std::string_view language_letters() { return catalog().loaded().letters; }
 
 const char* tr(Text text) {
     const LoadedLanguage& loaded = catalog().loaded();

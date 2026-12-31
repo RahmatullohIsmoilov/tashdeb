@@ -2,7 +2,9 @@
 
 #include "ui/draw_util.hpp"
 #include "ui/language.hpp"
+#include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // DockBuilder
@@ -14,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace tashdeb {
@@ -598,9 +601,13 @@ void AppUi::list_history() {
 
 void AppUi::prepare_frame() {
     if (!next_language_.empty()) {
-        (void)use_language(std::exchange(next_language_, {}));
-        fonts_.need(language_letters());
-        fonts_.need(current_language().name);
+        fonts_.need(language_letters(next_language_));
+        if (fonts_.load()) {
+            prepared_font_size_ = 0;
+        }
+        (void)use_language(std::exchange(next_language_, {}), [](unsigned int code) {
+            return ImGui::GetIO().Fonts->Fonts[0]->IsGlyphInFont(static_cast<ImWchar>(code));
+        });
     }
     if (fonts_.load()) {
         prepared_font_size_ = 0;
@@ -655,11 +662,28 @@ void AppUi::draw_target_row() {
                           button_width(tr_label(Text::stop)) +
                           spacing * 3;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons);
+    // Dear ImGui edits a text in the order of its bytes. While nobody edits it, Arabic and
+    // Hebrew are drawn over it the way they are read.
+    const bool is_replaced = ImGui::GetActiveID() != ImGui::GetID("##path") &&
+                             has_right_to_left(path_.data());
+    if (is_replaced) {
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_BLACK_TRANS);
+    }
     bool wants_launch = ImGui::InputTextWithHint("##path", tr(Text::path_hint),
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemEdited()) {
         fonts_.need(path_.data());
+    }
+    if (is_replaced) {
+        ImGui::PopStyleColor();
+        const ImVec2 first = ImGui::GetItemRectMin();
+        const ImVec2 last = ImGui::GetItemRectMax();
+        const ImVec2 padding = ImGui::GetStyle().FramePadding;
+        ImGui::PushClipRect(first, {last.x - padding.x, last.y}, true);
+        OutsideText(path_.data(), fonts_)
+            .draw({first.x + padding.x, first.y + padding.y}, color::kText);
+        ImGui::PopClipRect();
     }
     if (wrapping_button("...", true)) {
         browser_.open(path_.data());
@@ -675,9 +699,7 @@ void AppUi::draw_target_row() {
         ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
         ImGui::TextUnformatted(tr(Text::arguments));
         for (const std::string& arg : args_) {
-            std::array<char, 128> safe;
-            safe_text(arg, safe);
-            ImGui::TextUnformatted(safe.data());
+            OutsideText(std::string_view(arg).substr(0, 128), fonts_).item(color::kText);
         }
         ImGui::EndTooltip();
     }
@@ -705,7 +727,7 @@ void AppUi::draw_transport_row() {
     }
     tooltip(tr(Text::rewind_tip));
     // One button with two names, and as wide as the longer one.
-    std::array<char, kMaxTextSize + 16> play;
+    std::array<char, kMaxTextSize * 2> play;
     std::snprintf(play.data(), play.size(), "%s###play", tr(is_busy_ ? Text::pause : Text::play));
     if (wrapping_button(play.data(), is_busy_ || status_.state == WorkerState::Stopped,
                         std::max(button_width(tr_label(Text::pause)),
@@ -744,25 +766,26 @@ void AppUi::draw_transport_row() {
 
 void AppUi::draw_language_choice() {
     // The English word stays, for everyone who has picked a language they cannot read.
-    std::array<char, kMaxTextSize + 32> label;
+    std::array<char, kMaxTextSize * 2> label;
     const bool is_english = current_language().code == "en";
     std::snprintf(label.data(), label.size(), is_english ? "%s###language" : "%s / Language###language",
                   tr(Text::language_button));
     if (wrapping_button(label.data(), true)) {
         ImGui::OpenPopup(kLanguagePopup);
-        for (const Language& language : languages()) {
-            fonts_.need(language.name);
-        }
     }
     if (!ImGui::BeginPopup(kLanguagePopup)) {
         return;
     }
     for (const Language& language : languages()) {
+        const OutsideText name(language.name, fonts_);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::PushID(language.code.c_str());
-        if (ImGui::Selectable(language.name.c_str(), language.code == current_language().code)) {
+        if (ImGui::Selectable("##name", language.code == current_language().code, 0,
+                              {std::max(name.width(), ImGui::GetContentRegionAvail().x), 0})) {
             set_language(language.code);
             picked_language_ = language.code;
         }
+        name.draw(at, color::kText);
         ImGui::PopID();
     }
     ImGui::Separator();
@@ -880,9 +903,8 @@ void AppUi::draw_trigger_popup() {
 }
 
 void AppUi::draw_status_row() {
-    // The message can hold the path of the program.
     std::array<char, 256> message;
-    fonts_.need({message.data(), safe_text(status_.message.data(), message)});
+    safe_text(status_.message.data(), message);
     const bool has_message = message[0] != '\0';
     const StopReason reason = status_.last_stop ? status_.last_stop->reason : StopReason::Paused;
     const auto show = [](ImU32 text_color, const char* text) {
@@ -895,8 +917,11 @@ void AppUi::draw_status_row() {
     } else {
         switch (status_.state) {
             case WorkerState::NoTarget:
-                show(has_message ? color::kRed : color::kMuted,
-                     has_message ? message.data() : tr(Text::enter_path));
+                if (has_message) {  // it can hold the path of the program
+                    OutsideText(message.data(), fonts_).item(color::kRed);
+                } else {
+                    show(color::kMuted, tr(Text::enter_path));
+                }
                 break;
             case WorkerState::Running:
                 if (awaits_trigger_) {
@@ -912,7 +937,7 @@ void AppUi::draw_status_row() {
                     show(color::kAmber,
                          filled<Text::trigger_matched>(rule_text(active_rule_).data()).data());
                 } else if (has_message && reason != StopReason::Paused) {
-                    show(color::kRed, message.data());
+                    OutsideText(message.data(), fonts_).item(color::kRed);
                 } else {
                     const auto [first, last] = status_.user_code_range;
                     const std::uint64_t rip = status_.registers.rip;

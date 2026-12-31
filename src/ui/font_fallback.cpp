@@ -1,11 +1,11 @@
 #include "ui/font_fallback.hpp"
 
-#include "backend/system_fonts.hpp"
-
-#include <imgui_internal.h>  // ImTextCharFromUtf8
+#include <imgui_internal.h>  // ImTextCharFromUtf8, the font cache
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
+#include <utility>
 
 namespace tashdeb {
 
@@ -38,25 +38,54 @@ void FontFallback::need(std::string_view text) {
 }
 
 bool FontFallback::load() {
+    bool is_changed = discard_old_letters();
     if (missing_.empty()) {
-        return false;
+        return is_changed;
     }
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     ImFont* font = atlas->Fonts[0];
-    const std::vector<std::string> files = system_font_files();
+    const std::vector<SystemFont> names = system_fonts();
     ImFontConfig config;
     config.MergeMode = true;
     config.DstFont = font;
-    config.Flags = ImFontFlags_NoLoadError;
-    bool is_changed = false;
-    while (next_file_ < files.size() &&
+    config.FontDataOwnedByAtlas = false;
+    while (next_file_ < names.size() &&
            !std::ranges::all_of(missing_, [&](ImWchar c) { return font->IsGlyphInFont(c); })) {
-        is_changed |=
-            atlas->AddFontFromFileTTF(files[next_file_++].c_str(), 0.0F, &config) != nullptr;
+        const SystemFont& wanted = names[next_file_++];
+        MappedFile file(wanted.file);
+        config.ExtraSizeScale = wanted.scale;
+        if (file.bytes().size() < 1024) {
+            continue;  // not there
+        }
+        // Dear ImGui only reads it, although it asks for a pointer that could write.
+        void* data = const_cast<std::byte*>(file.bytes().data());
+        if (atlas->AddFontFromMemoryTTF(data, static_cast<int>(file.bytes().size()), 0.0F,
+                                        &config) != nullptr) {
+            files_.push_back(std::move(file));
+            is_changed = true;
+        }
     }
-    is_exhausted_ = next_file_ == files.size();
+    is_exhausted_ = next_file_ == names.size();
     missing_.clear();
     return is_changed;
+}
+
+// Every character that was ever drawn stays in the font texture. Chinese has so many that
+// a look through a few folders would fill it.
+bool FontFallback::discard_old_letters() {
+    constexpr float kMaxPixels = 1024.0F * 512.0F;  // 4 bytes each; twice what a list shows
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    const float scale = std::max(ImGui::GetStyle().FontScaleDpi, 1.0F);
+    const auto pixels = static_cast<float>(atlas->TexData->Width) *
+                        static_cast<float>(atlas->TexData->Height);
+    const double now = ImGui::GetTime();
+    if (pixels <= kMaxPixels * scale * scale || now - last_cleaned_ < 2) {
+        return false;
+    }
+    last_cleaned_ = now;
+    ImFontAtlasBuildDiscardBakes(atlas, 0);
+    atlas->CompactCache();
+    return true;
 }
 
 }  // namespace tashdeb
