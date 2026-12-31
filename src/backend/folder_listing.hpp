@@ -72,4 +72,29 @@ private:
     std::shared_ptr<Request> request_;
 };
 
+// What a path leads to. Unknown: only a launch can tell.
+enum class PathKind : std::uint8_t { Unknown, Program, Missing, Folder, OtherFile, Denied };
+
+// Looks at the file without starting it. May take long, as list_folder() may.
+[[nodiscard]] PathKind find_path_kind(const std::string& path);
+
+// Runs find_path_kind() on a thread of its own. No member function waits for the disk.
+class PathChecker {
+public:
+    // Replaces a request that is still running. False if too many of them still wait for a
+    // drive that does not answer: try again later.
+    [[nodiscard]] bool request(const std::string& path);
+    void cancel() noexcept { request_.reset(); }
+    [[nodiscard]] bool is_checking() const noexcept { return request_ != nullptr; }
+    // The answer, once, as soon as it is there.
+    [[nodiscard]] std::optional<PathKind> take();
+
+private:
+    struct Request {
+        std::atomic<bool> done{false};
+        PathKind kind = PathKind::Unknown;  // belongs to the thread until `done` is set
+    };
+    std::shared_ptr<Request> request_;
+};
+
 }  // namespace tashdeb

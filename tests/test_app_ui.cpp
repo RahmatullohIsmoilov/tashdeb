@@ -789,8 +789,7 @@ void test_file_browser() {
     REQUIRE(app.frames_until(loaded));
     CHECK(browser.listing().folder == join_path(folder.text, kPrograms));
     CHECK(browser.listing().entries.size() == 2);  // the filter starts empty again
-    app.press(ImGuiKey_DownArrow);
-    CHECK(selected() == "empty");
+    CHECK(selected() == "empty");  // the first one, without a click
     app.press(ImGuiKey_DownArrow);
     app.press(ImGuiKey_DownArrow);  // stays at the end
 
@@ -884,7 +883,24 @@ void test_browser_keys() {
     REQUIRE(wait());
     REQUIRE(browser.listing().folder == many);
 
-    type("n");
+    CHECK(selected() == "names");  // the first one is highlighted from the start
+    app.press(ImGuiKey_DownArrow);
+    CHECK(selected() == "New folder");
+    app.press(ImGuiKey_UpArrow);
+    app.press(ImGuiKey_UpArrow);  // stays at the start
+    CHECK(selected() == "names");
+    app.press(ImGuiKey_End);
+    CHECK(selected() == browser.listing().entries.back().name);
+    app.press(ImGuiKey_Home);
+    CHECK(selected() == "names");
+    app.press(ImGuiKey_PageDown);  // the whole list fits on one page
+    CHECK(selected() == browser.listing().entries.back().name);
+    app.press(ImGuiKey_PageUp);
+    CHECK(selected() == "names");
+    app.press(ImGuiKey_Escape);
+    app.click(button_places().first);
+    REQUIRE(wait());
+    type("n");  // nobody has chosen the first one yet, so it is not skipped
     CHECK(selected() == "names");
     CHECK(browser.listing().entries.size() == 7);
     type("N");  // the same letter goes on, and starts again behind the last one
@@ -985,6 +1001,77 @@ void test_browser_keys() {
     CHECK(browser.is_open());
     app.press(ImGuiKey_Escape);
     CHECK(!browser.is_open());
+}
+
+// The status line knows what is wrong with a path before Launch is pressed.
+void test_path_check() {
+    const ProgramFolder folder;
+    const auto in_folder = [&](const char* name) { return join_path(folder.text, name); };
+    std::ofstream(folder.root / "short") << "MZ";
+    std::ofstream(folder.root / "nothing");
+    CHECK(find_path_kind(in_folder("Alpha.exe")) == PathKind::Program);
+    CHECK(find_path_kind(join_path(join_path(folder.text, kPrograms),
+                                   reinterpret_cast<const char*>(u8"қадам.exe"))) ==
+          PathKind::Program);
+    CHECK(find_path_kind(in_folder("Alpha")) == PathKind::Missing);
+    CHECK(find_path_kind(in_folder("no/such/place")) == PathKind::Missing);
+    CHECK(find_path_kind(folder.text) == PathKind::Folder);
+    CHECK(find_path_kind(folder.text + "/") == PathKind::Folder);
+    for (const char* name : {"notes.txt", "script.sh", "short", "nothing"}) {
+        CHECK(find_path_kind(in_folder(name)) == PathKind::OtherFile);
+    }
+#ifdef _WIN32
+    CHECK(find_path_kind("\xFF\xFE") == PathKind::Missing);
+    CHECK(find_path_kind("\\\\server\\share\\a.exe") == PathKind::Unknown);
+#else
+    std::filesystem::permissions(folder.root / "b##1.exe", std::filesystem::perms::owner_read);
+    CHECK(find_path_kind(in_folder("b##1.exe")) == PathKind::Denied);
+#endif
+
+    Interface app;
+    ImGuiIO& io = ImGui::GetIO();
+    const auto known = [&] { return app.ui.path_kind().has_value(); };
+    const auto type = [&](const std::string& text) {
+        io.AddInputCharactersUTF8(text.c_str());
+        app.frame();
+        app.frame();
+    };
+    CHECK(!known() && !app.ui.is_animating());
+    const auto [browse, launch] = button_places();
+    app.click({browse.x / 2, browse.y});
+    const auto start = std::chrono::steady_clock::now();
+    type(in_folder("Alph"));
+    CHECK(!known());
+    CHECK(app.ui.is_animating());  // the window stays awake for the answer
+    REQUIRE(app.frames_until(known));
+    CHECK(std::chrono::steady_clock::now() - start >= 500ms);  // not while somebody types
+    CHECK(app.ui.path_kind() == PathKind::Missing);
+    CHECK(!app.ui.is_animating());
+    CHECK(app.worker.status().state == WorkerState::NoTarget);  // nothing was started
+    type("a.exe");
+    CHECK(!known());
+    REQUIRE(app.frames_until(known));
+    CHECK(app.ui.path_kind() == PathKind::Program);
+
+    const std::uint64_t before = t_allocations;
+    for (int i = 0; i < 50; ++i) {
+        app.frame();
+    }
+    CHECK(t_allocations == before);
+
+    // Built again after the message: the answer changes without a key.
+    type("2");
+    REQUIRE(app.frames_until(known));
+    CHECK(app.ui.path_kind() == PathKind::Missing);
+    std::filesystem::copy_file(g_micro, folder.root / "Alpha.exe2");
+    CHECK(app.frames_until([&] { return app.ui.path_kind() == PathKind::Program; }));
+
+    app.click(launch);
+    REQUIRE(app.settle());
+    CHECK(app.worker.status().state == WorkerState::Stopped);
+    CHECK(!known() && !app.ui.is_animating());
+    app.ui.stop();  // Windows cannot delete the file of a running program
+    REQUIRE(app.settle());
 }
 
 // The order on the screen. The expected texts come from the Unicode algorithm.
@@ -1142,7 +1229,8 @@ void test_text_bombs() {
             std::chrono::steady_clock::now() - start;
         slowest = std::max(slowest, spent.count());
         REQUIRE(browser.selected() != nullptr);
-        CHECK(browser.selected()->name == listing.entries[i].name);  // only drawn differently
+        // Only drawn differently. The first one is highlighted already.
+        CHECK(browser.selected()->name == listing.entries[std::min(i + 1, names.size() - 1)].name);
     }
     for (int i = 0; i < 20; ++i) {
         app.frame();
@@ -1575,6 +1663,7 @@ constexpr TestCase kTests[] = {
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
     {"browser_keys", test_browser_keys},
+    {"path_check", test_path_check},
     {"other_alphabets", test_other_alphabets},
     {"text_order", test_text_order},
     {"safe_text", test_safe_text},

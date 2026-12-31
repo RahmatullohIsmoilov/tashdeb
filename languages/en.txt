@@ -59,6 +59,11 @@ rule_rip_reached = RIP reached {address}
 enter_path = Enter the path of a program and press Launch
 # When a path is filled in, but nothing runs yet.
 press_launch = Press Launch to start the program
+# When the path that is filled in cannot be started. Shown before Launch is pressed.
+path_missing = There is no such file
+path_folder = This is a folder. Add the name of a program, or press ... to choose one.
+path_other_file = This file is not an x86_64 program for this system
+path_denied = You have no permission to run this file
 running = Running
 running_library = Running library code at full speed
 running_until = Running until: {condition}

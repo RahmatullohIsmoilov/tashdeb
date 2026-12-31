@@ -7,6 +7,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "backend/folder_listing.hpp"
@@ -18,6 +20,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -68,6 +71,40 @@ void add_entry(FolderListing& listing, std::string name, bool is_folder) {
     listing.entries.push_back({std::move(name), std::move(key), is_folder});
 }
 
+// Reads the header of a regular file: a program for x86_64 on this system, or not.
+PathKind read_kind(const fs::path& path) {
+    std::ifstream file;
+    file.rdbuf()->pubsetbuf(nullptr, 0);  // a folder can hold thousands of programs
+    file.open(path, std::ios::binary);
+    if (!file) {
+        return PathKind::Unknown;  // some programs can be started, but not read
+    }
+    std::array<unsigned char, 64> header{};
+    const auto read = [&](std::size_t size) {
+        return static_cast<bool>(file.read(reinterpret_cast<char*>(header.data()),
+                                           static_cast<std::streamsize>(size)));
+    };
+#ifdef _WIN32
+    if (!read(64) || header[0] != 'M' || header[1] != 'Z') {
+        return PathKind::OtherFile;
+    }
+    const std::uint32_t offset = header[60] | header[61] << 8U | header[62] << 16U |
+                                 static_cast<std::uint32_t>(header[63]) << 24U;
+    constexpr std::array<unsigned char, 6> kAmd64 = {'P', 'E', 0, 0, 0x64, 0x86};
+    const bool is_native = file.seekg(offset) && read(24) &&
+                           std::ranges::equal(kAmd64, std::span(header).first(kAmd64.size()));
+    const bool is_library = (header[23] & 0x20U) != 0;  // IMAGE_FILE_DLL
+    return is_native && !is_library ? PathKind::Program : PathKind::OtherFile;
+#else
+    constexpr std::array<unsigned char, 5> kElf64 = {0x7F, 'E', 'L', 'F', 2};
+    const bool is_native = read(20) &&
+                           std::ranges::equal(kElf64, std::span(header).first(kElf64.size())) &&
+                           (header[16] == 2 || header[16] == 3) &&  // ET_EXEC or ET_DYN
+                           header[18] == 62 && header[19] == 0;     // EM_X86_64
+    return is_native ? PathKind::Program : PathKind::OtherFile;
+#endif
+}
+
 #ifdef _WIN32
 
 fs::path home_folder() {
@@ -80,6 +117,17 @@ fs::path home_folder() {
 bool is_program(const fs::directory_entry& entry) {
     const std::wstring extension = entry.path().extension().wstring();
     return ::CompareStringOrdinal(extension.c_str(), -1, L".exe", -1, TRUE) == CSTR_EQUAL;
+}
+
+// Without this, Windows can open a message box about an empty disc drive.
+void allow_no_message_box() { ::SetThreadErrorMode(SEM_FAILCRITICALERRORS, nullptr); }
+
+bool may_run(const fs::path&) { return true; }  // only a launch can tell
+
+// While somebody types such a path, it can name the wrong computer.
+bool is_on_network(const std::string& path) {
+    const auto is_separator = [](char c) { return c == '\\' || c == '/'; };
+    return path.size() >= 2 && is_separator(path[0]) && is_separator(path[1]);
 }
 
 FolderListing list_drives() {
@@ -100,32 +148,24 @@ fs::path home_folder() {
     return home != nullptr ? fs::path(home) : fs::path();
 }
 
-// An executable ELF file for x86_64. The permission alone also fits every script, and
-// every file on a drive that is shared with Windows.
+// The permission alone also fits every script, and every file on a drive that is shared
+// with Windows.
 bool is_program(const fs::directory_entry& entry) {
     std::error_code error;
     const fs::file_status status = entry.status(error);
     constexpr fs::perms kRunnable =
         fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
-    if (error || !fs::is_regular_file(status) ||
-        (status.permissions() & kRunnable) == fs::perms::none) {
-        return false;
-    }
-    const std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(
-        std::fopen(entry.path().c_str(), "rb"), &std::fclose);
-    if (!file) {
-        return false;
-    }
-    std::array<unsigned char, 20> header{};
-    std::setvbuf(file.get(), nullptr, _IONBF, 0);
-    if (std::fread(header.data(), 1, header.size(), file.get()) != header.size()) {
-        return false;
-    }
-    constexpr std::array<unsigned char, 5> kElf64 = {0x7F, 'E', 'L', 'F', 2};
-    const bool can_run = header[16] == 2 || header[16] == 3;  // ET_EXEC or ET_DYN
-    return std::ranges::equal(kElf64, std::span(header).first(kElf64.size())) && can_run &&
-           header[18] == 62 && header[19] == 0;  // EM_X86_64
+    return !error && fs::is_regular_file(status) &&
+           (status.permissions() & kRunnable) != fs::perms::none &&
+           read_kind(entry.path()) == PathKind::Program;
 }
+
+// An empty disc drive only opens a message box on Windows.
+void allow_no_message_box() {}
+
+bool may_run(const fs::path& path) { return ::access(path.c_str(), X_OK) == 0; }
+
+bool is_on_network(const std::string&) { return false; }
 
 #endif
 
@@ -229,6 +269,7 @@ void FolderLoader::request(std::string path) {
     cancel();
     request_ = std::make_shared<Request>();
     const auto work = [request = request_, path = std::move(path)]() noexcept {
+        allow_no_message_box();
         try {
             request->listing = list_folder(path, request->cancelled);
         } catch (const std::exception&) {
@@ -260,6 +301,67 @@ std::optional<FolderListing> FolderLoader::take() {
     FolderListing listing = std::move(request_->listing);
     request_.reset();
     return listing;
+}
+
+PathKind find_path_kind(const std::string& path) {
+    if (is_on_network(path)) {
+        return PathKind::Unknown;
+    }
+    try {
+        const fs::path file = to_path(path);
+        std::error_code error;
+        const fs::file_status status = fs::status(file, error);
+        switch (status.type()) {
+            case fs::file_type::not_found: return PathKind::Missing;
+            case fs::file_type::directory: return PathKind::Folder;
+            case fs::file_type::none:
+                return error == std::errc::permission_denied ? PathKind::Denied
+                                                             : PathKind::Unknown;
+            case fs::file_type::regular: break;
+            default: return PathKind::OtherFile;
+        }
+        const PathKind kind = read_kind(file);
+        return kind == PathKind::Program && !may_run(file) ? PathKind::Denied : kind;
+    } catch (const std::system_error&) {
+        return PathKind::Missing;  // not a possible path
+    }
+}
+
+bool PathChecker::request(const std::string& path) {
+    static std::atomic<int> running = 0;
+    constexpr int kMostThreads = 4;
+    cancel();
+    if (running >= kMostThreads) {
+        return false;
+    }
+    request_ = std::make_shared<Request>();
+    const auto work = [request = request_, path]() noexcept {
+        allow_no_message_box();
+        try {
+            request->kind = find_path_kind(path);
+        } catch (const std::exception&) {
+            // Stays unknown.
+        }
+        request->done.store(true, std::memory_order_release);
+        --running;
+    };
+    ++running;
+    try {
+        std::thread(work).detach();  // for the same reason as in FolderLoader
+    } catch (const std::system_error&) {
+        --running;
+        request_->done.store(true, std::memory_order_release);
+    }
+    return true;
+}
+
+std::optional<PathKind> PathChecker::take() {
+    if (!request_ || !request_->done.load(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+    const PathKind kind = request_->kind;
+    request_.reset();
+    return kind;
 }
 
 }  // namespace tashdeb

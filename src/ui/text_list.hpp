@@ -46,6 +46,10 @@
     X(rule_rip_reached, 1) \
     X(enter_path, 0) \
     X(press_launch, 0) \
+    X(path_missing, 0) \
+    X(path_folder, 0) \
+    X(path_other_file, 0) \
+    X(path_denied, 0) \
     X(running, 0) \
     X(running_library, 0) \
     X(running_until, 1) \

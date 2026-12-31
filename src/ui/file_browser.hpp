@@ -79,6 +79,8 @@ private:
     bool is_open_ = false;
     bool must_open_ = false;
     bool focus_filter_ = false;
+    bool is_preselected_ = false;  // the first row, which nobody has chosen
+    std::size_t page_rows_ = 1;    // how many fit in the list
     bool scroll_to_selected_ = false;
     bool path_too_long_ = false;
 };

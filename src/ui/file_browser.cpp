@@ -5,7 +5,7 @@
 #include "ui/outside_text.hpp"
 
 #include <imgui.h>
-#include <imgui_internal.h>  // ImTextCharToUtf8
+#include <imgui_internal.h>  // ImTextCharToUtf8, ScrollToItem
 
 #include <algorithm>
 #include <string_view>
@@ -16,6 +16,8 @@ namespace {
 
 constexpr ImGuiMouseButton kMouseBack = 3;  // the buttons at the side of a mouse
 constexpr ImGuiMouseButton kMouseForward = 4;
+constexpr ImU32 kSelectedRow = rgb(0x1D4ED8);
+constexpr ImU32 kRowUnderMouse = rgb(0x17283F);
 
 // Draws the end of a long path on one line, because the end says more than the start.
 void draw_path(std::string_view path, FontFallback& fonts) {
@@ -158,7 +160,9 @@ void FileBrowser::receive_listing() {
     const std::string& name = select_next_.empty() ? listing_.file : select_next_;
     const auto found = std::ranges::find_if(
         rows_, [&](std::size_t entry) { return listing_.entries[entry].name == name; });
-    select(found != rows_.end() ? static_cast<std::size_t>(found - rows_.begin()) : kNone);
+    if (found != rows_.end()) {
+        select(static_cast<std::size_t>(found - rows_.begin()));
+    }
 }
 
 void FileBrowser::apply_filter() {
@@ -173,12 +177,14 @@ void FileBrowser::apply_filter() {
             rows_.push_back(i);
         }
     }
-    select(wanted.empty() ? kNone : 0);
+    select(rows_.empty() ? kNone : 0);
+    is_preselected_ = true;
 }
 
 void FileBrowser::select(std::size_t row) {
     selected_ = row;
     scroll_to_selected_ = true;
+    is_preselected_ = false;
     path_too_long_ = false;
 }
 
@@ -217,11 +223,25 @@ void FileBrowser::handle_keys() {
         return;
     }
     const std::size_t last = rows_.size() - 1;
+    const auto down = [&](std::size_t rows) { select(std::min(selected_ + rows, last)); };
+    const auto up = [&](std::size_t rows) { select(selected_ - std::min(selected_, rows)); };
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-        select(selected_ == kNone ? 0 : std::min(selected_ + 1, last));
+        down(1);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
-        select(selected_ == kNone ? last : selected_ - std::min<std::size_t>(selected_, 1));
+        up(1);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) {
+        down(page_rows_);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) {
+        up(page_rows_);
+    }
+    if (!is_searching_ && ImGui::IsKeyPressed(ImGuiKey_Home)) {
+        select(0);
+    }
+    if (!is_searching_ && ImGui::IsKeyPressed(ImGuiKey_End)) {
+        select(last);
     }
 }
 
@@ -262,8 +282,8 @@ void FileBrowser::jump_to(std::string_view letter) {
     }
     const std::size_t count = rows_.size();
     // A longer start may still fit the name that is highlighted.
-    const std::size_t begin =
-        selected_ == kNone ? 0 : selected_ + (is_first || is_repeated ? 1 : 0);
+    const bool goes_on = (is_first || is_repeated) && !is_preselected_;
+    const std::size_t begin = selected_ == kNone ? 0 : selected_ + (goes_on ? 1 : 0);
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t row = (begin + i) % count;
         if (listing_.entries[rows_[row]].key.starts_with(typed_)) {
@@ -310,6 +330,8 @@ bool FileBrowser::draw_entries(float height) {
     bool is_double_clicked = false;
     if (ImGui::BeginChild("entries", {0, height}, ImGuiChildFlags_Borders)) {
         const float size = ImGui::GetTextLineHeight();
+        page_rows_ = static_cast<std::size_t>(std::max(
+            1.0F, ImGui::GetContentRegionAvail().y / ImGui::GetTextLineHeightWithSpacing() - 1));
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(rows_.size()), ImGui::GetTextLineHeightWithSpacing());
         if (scroll_to_selected_ && selected_ < rows_.size()) {
@@ -321,17 +343,23 @@ bool FileBrowser::draw_entries(float height) {
                 const FolderEntry& entry = listing_.entries[rows_[row]];
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 ImGui::PushID(i);
+                // The row under the mouse must not look like the one that Enter opens.
+                const bool is_selected = row == selected_;
+                ImGui::PushStyleColor(ImGuiCol_Header, kSelectedRow);
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                                      is_selected ? kSelectedRow : kRowUnderMouse);
                 // The name is drawn separately, because "##" in a label has a meaning.
-                if (ImGui::Selectable("##entry", row == selected_,
+                if (ImGui::Selectable("##entry", is_selected,
                                       ImGuiSelectableFlags_AllowDoubleClick)) {
                     select(row);
                     scroll_to_selected_ = false;  // it is in view already
                     is_double_clicked = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 }
                 if (scroll_to_selected_ && row == selected_) {
-                    ImGui::SetScrollHereY();
+                    ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
                     scroll_to_selected_ = false;
                 }
+                ImGui::PopStyleColor(2);
                 ImGui::PopID();
                 if (entry.is_folder) {
                     draw_folder_icon(at, size);
