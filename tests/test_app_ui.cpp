@@ -5,7 +5,9 @@
 #include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -826,10 +828,50 @@ void test_file_browser() {
     CHECK(browser.listing().entries.empty());
 }
 
+std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
+
+std::string repeated(const char8_t* text, int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+        result += utf8(text);
+    }
+    return result;
+}
+
+// The order on the screen. The expected texts come from the Unicode algorithm.
+void test_text_order() {
+    std::array<char, 1536> out{};
+    const auto order = [&](const char8_t* text) {
+        return std::string(out.data(), order_text(utf8(text), out, [](unsigned int) { return true; }));
+    };
+    CHECK(order(u8"plain/né 中文.exe") == utf8(u8"plain/né 中文.exe"));
+    CHECK(!has_right_to_left(utf8(u8"né 中文")) && has_right_to_left(utf8(u8"a ש")));
+    CHECK(order(u8"\u05D0\u05D1 12.exe") == utf8(u8"12 \u05D1\u05D0.exe"));
+    // BEH joins on both sides, ALEF only to the letter in front of it.
+    CHECK(order(u8"\u0628\u0628\u0628\u0627\u0628") ==
+          utf8(u8"\uFE8F\uFE8E\uFE92\uFE92\uFE91"));
+    CHECK(order(u8"\u0644\u0627") == utf8(u8"\uFEFB"));        // LAM and ALEF share a form
+    CHECK(order(u8"\u0628\u0644\u0627") == utf8(u8"\uFEFC\uFE91"));
+    CHECK(order(u8"\u0628\u200C\u0628") == utf8(u8"\uFE8F\uFE8F"));  // kept apart
+    CHECK(order(u8"\u0628\u064E\u0628") == utf8(u8"\uFE90\uFE91\u064E"));  // the mark stays
+    CHECK(order(u8"\u05D0 (\u05D1)") == utf8(u8"(\u05D1) \u05D0"));
+    CHECK(order(u8"\u0628 12-34") == utf8(u8"34-12 \uFE8F"));
+    CHECK(order(u8"\uE000 \u05D0") == utf8(u8"\uE000 \u05D0"));
+    CHECK(order(u8"/\u05D0\u05D1/\u05D2\u05D3/") ==
+          utf8(u8"/\u05D1\u05D0/\u05D3\u05D2/"));  // folders keep their order
+    CHECK(order_text(utf8(u8"\u0628\u0628"), out, [](unsigned int) { return false; }) == 4);
+    for (std::size_t size = 1; size < 9; ++size) {
+        out.fill('#');
+        CHECK(order_text(utf8(u8"\u0628\u0628\u0628"), std::span(out).first(size),
+                         [](unsigned int) { return true; }) < size);
+        CHECK(out[size] == '#');
+    }
+}
+
 // Letters that the built-in font lacks come from a font of the system, once they appear.
 void test_other_alphabets() {
-    const bool has_font = std::ranges::any_of(system_font_files(), [](const std::string& file) {
-        return std::filesystem::exists(file);
+    const bool has_font = std::ranges::any_of(system_fonts(), [](const SystemFont& font) {
+        return std::filesystem::exists(font.file);
     });
 #ifdef _WIN32
     CHECK(has_font);
@@ -839,30 +881,38 @@ void test_other_alphabets() {
     CHECK(!font->IsGlyphInFont(0x049B));
     REQUIRE(app.launch(g_micro));
     CHECK(font->Sources.Size == 1);  // nothing is loaded without a need
-    app.ui.launch(reinterpret_cast<const char*>(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ"));
+    app.ui.launch(utf8(u8"/Дастурлар/қўғҳ/Oʻzbek/αβγ/مرحبا/שלום/中文/日本語/한국어"));
     REQUIRE(app.settle());
     if (!has_font) {
         std::printf("  skipped: this system has none of the fonts\n");
         return;
     }
-    for (const char32_t c : U"Дастурларқўғҳʻαβγ") {
-        CHECK(c == 0 || font->IsGlyphInFont(static_cast<ImWchar>(c)));
-    }
+    const auto missing = [&](std::u32string_view letters) {
+        return std::ranges::count_if(letters, [&](char32_t c) {
+            return !font->IsGlyphInFont(static_cast<ImWchar>(c));
+        });
+    };
+    CHECK(missing(U"Дастурларқўғҳʻαβγ") == 0);
     CHECK(font->IsGlyphInFont('A'));
+#ifdef _WIN32
+    constexpr bool kHasAll = true;
+#else
+    const bool kHasAll = std::ranges::any_of(system_fonts(), [](const SystemFont& candidate) {
+        return candidate.scale > 1 && std::filesystem::exists(candidate.file);
+    });
+#endif
+    if (kHasAll) {
+        CHECK(missing(U"中文程序简体繁體日本語プログラムひらがな한국어") == 0);
+    } else {
+        std::printf("  no Chinese font here\n");
+    }
+    // The joined forms as well, not only the letters.
+    CHECK(missing(U"\uFEE3\uFEAE\uFEA3\uFE92\uFE8E\uFEFB\uFEFC\uFB58\uFB94\uFBFE") == 0);
+    CHECK(missing(U"שלום") == 0);
     app.ui.launch("\xFF\xD0");  // not valid text
     REQUIRE(app.settle());
-    app.ui.launch(reinterpret_cast<const char*>(u8"/日本"));  // no font has it: still no crash
+    app.ui.launch(utf8(u8"/\u1200\U00013000"));  // whatever no font has: still no crash
     REQUIRE(app.settle());
-}
-
-std::string utf8(const char8_t* text) { return reinterpret_cast<const char*>(text); }
-
-std::string repeated(const char8_t* text, int count) {
-    std::string result;
-    for (int i = 0; i < count; ++i) {
-        result += utf8(text);
-    }
-    return result;
 }
 
 void test_safe_text() {
@@ -878,6 +928,8 @@ void test_safe_text() {
     CHECK(safe("a\nb\tc\x1B[31m\x7F") == "a?b?c?[31m?");
     CHECK(safe(utf8(u8"x\u202Egpj.exe")) == "x?gpj.exe");  // would read as "xexe.jpg"
     CHECK(safe(utf8(u8"a\u200B\uFEFF\u2066b")) == "a???b");
+    CHECK(safe(utf8(u8"a\u200Cb \u0627\u200C\u0628")) == utf8(u8"a?b \u0627?\u0628"));
+    CHECK(safe(utf8(u8"\u06CC\u200C\u062E")) == utf8(u8"\u06CC\u200C\u062E"));  // Persian
     CHECK(safe("a" + repeated(u8"\u0301", 200) + "b") == utf8(u8"a\u0301\u0301?b"));
     CHECK(safe(utf8(u8"\u0645") + repeated(u8"\u064B\u0651", 200)) ==
           utf8(u8"\u0645\u064B\u0651?"));
@@ -973,6 +1025,44 @@ void test_text_bombs() {
     CHECK(texture->Width * texture->Height <= 2048 * 2048);
 }
 
+// Nobody has names with every Chinese character, but the memory for them must end.
+void test_letter_cache() {
+    Interface app;
+    FontFallback fonts;
+    int largest = 0;
+    int frames = 0;
+    for (unsigned int code = 0x4E00; code + 200 < 0x9FA0; ++frames) {
+        app.ui.prepare_frame();
+        fonts.load();
+        ImGui::GetIO().DeltaTime = 0.1F;
+        ImGui::NewFrame();
+        for (int line = 0; line < 4; ++line) {
+            std::string text;
+            for (int i = 0; i < 50; ++i, ++code) {
+                std::array<char, 5> bytes{};
+                ImTextCharToUtf8(bytes.data(), code);
+                text += bytes.data();
+            }
+            OutsideText(text, fonts).item(~0U);
+        }
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            } else if (texture->Status != ImTextureStatus_Destroyed) {
+                texture->SetTexID(1);
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+        const ImTextureData* texture = ImGui::GetIO().Fonts->TexData;
+        largest = std::max(largest, texture->Width * texture->Height);
+    }
+    std::printf("  at most %d pixels in %d frames\n", largest, frames);
+    CHECK(largest <= 2048 * 2048);
+    ImGui::GetIO().Fonts->Clear();  // before the files that `fonts` holds are closed
+}
+
 void test_huge_folder() {
     const ProgramFolder folder;
     std::atomic<bool> cancelled = false;
@@ -1037,7 +1127,9 @@ constexpr TestCase kTests[] = {
     {"folder_listing", test_folder_listing},
     {"file_browser", test_file_browser},
     {"other_alphabets", test_other_alphabets},
+    {"text_order", test_text_order},
     {"safe_text", test_safe_text},
+    {"letter_cache", test_letter_cache},
     {"text_bombs", test_text_bombs},
     {"huge_folder", test_huge_folder},
     {"scales_and_sizes", test_scales_and_sizes},

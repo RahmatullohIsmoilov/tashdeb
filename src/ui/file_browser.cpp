@@ -1,10 +1,9 @@
 #include "ui/file_browser.hpp"
 
 #include "ui/draw_util.hpp"
-#include "ui/safe_text.hpp"
+#include "ui/outside_text.hpp"
 
 #include <imgui.h>
-#include <imgui_internal.h>  // ImTextCharFromUtf8
 
 #include <algorithm>
 #include <string_view>
@@ -17,32 +16,30 @@ constexpr const char* kWindow = "Choose a program";
 
 // Draws the end of a long path on one line, because the end says more than the start.
 void draw_path(std::string_view path, FontFallback& fonts) {
-    constexpr std::size_t kShown = 512;
-    if (path.size() > kShown) {
-        path.remove_prefix(path.size() - kShown);
-        while (!path.empty() && (static_cast<unsigned char>(path.front()) & 0xC0U) == 0x80) {
-            path.remove_prefix(1);  // the rest of a letter that was cut
+    const auto end_of_path = [path](std::size_t dropped) {
+        while (dropped < path.size() &&
+               (static_cast<unsigned char>(path[dropped]) & 0xC0U) == 0x80) {
+            ++dropped;  // the rest of a letter that was cut
         }
-    }
-    std::array<char, kShown + 1> text;
-    const std::size_t length = safe_text(path, text);
-    fonts.need({text.data(), length});
-    const char* begin = text.data();
-    const char* const end = begin + length;
+        return path.substr(dropped);
+    };
     const float room = ImGui::GetContentRegionAvail().x;
-    float width = ImGui::CalcTextSize(begin, end).x;
-    if (width > room || path.size() == kShown) {
+    std::size_t dropped = path.size() - std::min<std::size_t>(path.size(), 512);
+    if (dropped > 0 || OutsideText(path, fonts).width() > room) {
         const float dots = ImGui::CalcTextSize("...").x;
-        while (begin < end && width + dots > room) {
-            unsigned int code = 0;
-            const char* next = begin + std::max(ImTextCharFromUtf8(&code, begin, end), 1);
-            width -= ImGui::CalcTextSize(begin, next).x;
-            begin = next;
+        std::size_t enough = path.size();
+        while (dropped < enough) {
+            const std::size_t middle = dropped + (enough - dropped) / 2;
+            if (OutsideText(end_of_path(middle), fonts).width() + dots <= room) {
+                enough = middle;
+            } else {
+                dropped = middle + 1;
+            }
         }
         ImGui::TextUnformatted("...");
         ImGui::SameLine(0, 0);
     }
-    ImGui::TextUnformatted(begin, end);
+    OutsideText(end_of_path(dropped), fonts).item(color::kText);
 }
 
 void draw_folder_icon(ImVec2 at, float size) {
@@ -205,9 +202,7 @@ bool FileBrowser::draw_entries(float height) {
                 if (entry.is_folder) {
                     draw_folder_icon(at, size);
                 }
-                std::array<char, 1024> name;  // no system allows longer ones
-                fonts_.need({name.data(), safe_text(entry.name, name)});
-                text_at({at.x + size * 1.5F, at.y}, color::kText, name.data());
+                OutsideText(entry.name, fonts_).draw({at.x + size * 1.5F, at.y}, color::kText);
             }
         }
     }

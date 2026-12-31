@@ -1,7 +1,8 @@
 #include "ui/app_ui.hpp"
 
 #include "ui/draw_util.hpp"
-#include "ui/safe_text.hpp"
+#include "ui/outside_text.hpp"
+#include "ui/text_order.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // DockBuilder
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace tashdeb {
@@ -650,11 +652,28 @@ void AppUi::draw_target_row() {
     const float buttons = button_width("...") + button_width("Launch") + button_width("Stop") +
                           spacing * 3;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons);
+    // Dear ImGui edits a text in the order of its bytes. While nobody edits it, Arabic and
+    // Hebrew are drawn over it the way they are read.
+    const bool is_replaced = ImGui::GetActiveID() != ImGui::GetID("##path") &&
+                             has_right_to_left(path_.data());
+    if (is_replaced) {
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_BLACK_TRANS);
+    }
     bool wants_launch = ImGui::InputTextWithHint("##path", "Path of the program to debug",
                                                  path_.data(), path_.size(),
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemEdited()) {
         fonts_.need(path_.data());
+    }
+    if (is_replaced) {
+        ImGui::PopStyleColor();
+        const ImVec2 first = ImGui::GetItemRectMin();
+        const ImVec2 last = ImGui::GetItemRectMax();
+        const ImVec2 padding = ImGui::GetStyle().FramePadding;
+        ImGui::PushClipRect(first, {last.x - padding.x, last.y}, true);
+        OutsideText(path_.data(), fonts_)
+            .draw({first.x + padding.x, first.y + padding.y}, color::kText);
+        ImGui::PopClipRect();
     }
     if (wrapping_button("...", true)) {
         browser_.open(path_.data());
@@ -670,9 +689,7 @@ void AppUi::draw_target_row() {
         ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
         ImGui::TextUnformatted("Arguments:");
         for (const std::string& arg : args_) {
-            std::array<char, 128> safe;
-            safe_text(arg, safe);
-            ImGui::TextUnformatted(safe.data());
+            OutsideText(std::string_view(arg).substr(0, 128), fonts_).item(color::kText);
         }
         ImGui::EndTooltip();
     }
@@ -898,11 +915,8 @@ void AppUi::draw_status_row() {
                 break;
         }
     }
-    std::array<char, 256> safe;  // a message can hold the path of the program
-    fonts_.need({safe.data(), safe_text(text.data(), safe)});
-    ImGui::PushStyleColor(ImGuiCol_Text, text_color);
-    ImGui::TextUnformatted(safe.data());
-    ImGui::PopStyleColor();
+    // A message can hold the path of the program.
+    OutsideText(text.data(), fonts_).item(text_color);
 
     const auto add = [&](ImU32 wanted, const char* format, auto... values) {
         std::snprintf(text.data(), text.size(), format, values...);

@@ -1,5 +1,7 @@
 #include "ui/safe_text.hpp"
 
+#include "ui/text_order.hpp"
+
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTextCharFromUtf8
 
@@ -40,6 +42,8 @@ bool is_in(const std::array<Range, N>& ranges, unsigned int code) {
 
 }  // namespace
 
+bool is_mark(unsigned int code) { return is_in(kMarks, code); }
+
 std::size_t safe_text(std::string_view text, std::span<char> out) {
     constexpr std::string_view kCut = "...";
     constexpr int kMarksPerLetter = 2;
@@ -49,14 +53,21 @@ std::size_t safe_text(std::string_view text, std::span<char> out) {
     std::size_t length = 0;
     std::size_t cut_at = 0;  // the last place where "..." still fits
     int marks = 0;
+    unsigned int previous = 0;  // the last one that is not a mark
     const char* const end = text.data() + text.size();
     for (const char* at = text.data(); at < end;) {
         unsigned int code = 0;
         const int size = std::max(ImTextCharFromUtf8(&code, at, end), 1);
         const std::string_view letter(at, static_cast<std::size_t>(size));
         at += size;
-        std::string_view shown = is_in(kUnsafe, code) ? "?" : letter;
-        if (is_in(kMarks, code)) {
+        bool is_unsafe = is_in(kUnsafe, code);
+        if (code == 0x200C && at < end) {
+            unsigned int next = 0;
+            (void)ImTextCharFromUtf8(&next, at, end);
+            is_unsafe = !keeps_non_joiner(previous, next);
+        }
+        std::string_view shown = is_unsafe ? "?" : letter;
+        if (is_mark(code)) {
             ++marks;
             if (marks > kMarksPerLetter) {
                 if (marks > kMarksPerLetter + 1) {
@@ -66,6 +77,7 @@ std::size_t safe_text(std::string_view text, std::span<char> out) {
             }
         } else {
             marks = 0;
+            previous = code;
         }
         if (length + shown.size() + 1 > out.size()) {
             length = cut_at;
