@@ -15,7 +15,7 @@
  *   syscall  makes a short system call three times
  *   spin     loops forever
  *   block    waits forever for another thread
- *   library  calls printf three times
+ *   library  calls puts three times
  *   inside   crashes inside a library function
  *
  * A debugger finds the functions through td_edge_table: it searches the memory of
@@ -319,10 +319,12 @@ TD_NOINLINE void td_block(void) {
 /* ---- library, inside ---- */
 
 TD_NOINLINE int td_library(void) {
+    /* Not printf: with MSVC that is a wrapper inside the program. */
+    static const char* const lines[3] = {"one", "two", "three"};
     int i;
     int written = 0;
     for (i = 0; i < 3; ++i) {
-        written += printf("line %d\n", i);
+        written += puts(lines[i]) >= 0 ? 1 : 0;
     }
     return written;
 }
@@ -419,7 +421,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (strcmp(scenario, "library") == 0) {
-        return td_library() == 21 ? 0 : 1;
+        return td_library() == 3 ? 0 : 1;
     }
     if (strcmp(scenario, "inside") == 0) {
         td_crash_inside();

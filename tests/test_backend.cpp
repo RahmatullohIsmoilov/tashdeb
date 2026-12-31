@@ -943,7 +943,7 @@ void test_user_code_only() {
         CHECK(lost == 0);  // the recording has no gaps
         CHECK(skipped > 0);
         if (scenario[0] == 'l') {
-            CHECK(inside_function == 3);  // back behind each printf
+            CHECK(inside_function == 3);  // back behind each call
         }
         std::printf("  %s: %zu entries, %d of them library calls\n", scenario, steps.size(), skipped);
     }
@@ -1007,8 +1007,12 @@ void test_user_code_only_stops() {
     CHECK(status.last_stop && status.last_stop->reason == StopReason::Exception);
     CHECK(!is_inside(status.user_code_range, status.registers.rip));
     CHECK(timeline.latest() && timeline.latest()->is_library_run);
-    worker.step_once();  // the program gets its exception and dies of it
-    REQUIRE(wait_idle(worker));
+    // The program gets its exception and dies of it. Windows reports it once more, when
+    // no handler wanted it.
+    for (int i = 0; i < 2 && worker.status().state == WorkerState::Stopped; ++i) {
+        worker.step_once();
+        REQUIRE(wait_idle(worker));
+    }
     CHECK(worker.status().state == WorkerState::Exited);
     CHECK(timeline.size() > 0);
 
