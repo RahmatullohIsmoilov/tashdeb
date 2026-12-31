@@ -767,7 +767,7 @@ void AppUi::draw_transport_row() {
 void AppUi::draw_language_choice() {
     // The English word stays, for everyone who has picked a language they cannot read.
     std::array<char, kMaxTextSize * 2> label;
-    const bool is_english = current_language().code == "en";
+    const bool is_english = std::strcmp(tr(Text::language_button), "Language") == 0;
     std::snprintf(label.data(), label.size(), is_english ? "%s###language" : "%s / Language###language",
                   tr(Text::language_button));
     if (wrapping_button(label.data(), true)) {
@@ -917,10 +917,13 @@ void AppUi::draw_status_row() {
     } else {
         switch (status_.state) {
             case WorkerState::NoTarget:
-                if (has_message) {  // it can hold the path of the program
+                if (path_[0] == '\0') {
+                    show(color::kMuted, tr(Text::enter_path));
+                } else if (has_message && args_path_ == path_.data()) {
+                    // Why this program did not start. It can hold its path.
                     OutsideText(message.data(), fonts_).item(color::kRed);
                 } else {
-                    show(color::kMuted, tr(Text::enter_path));
+                    show(color::kMuted, tr(Text::press_launch));
                 }
                 break;
             case WorkerState::Running:

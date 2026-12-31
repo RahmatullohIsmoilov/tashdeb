@@ -57,6 +57,8 @@ rule_rip_reached = RIP reached {address}
 
 # ---- Status line ----
 enter_path = Enter the path of a program and press Launch
+# When a path is filled in, but nothing runs yet.
+press_launch = Press Launch to start the program
 running = Running
 running_library = Running library code at full speed
 running_until = Running until: {condition}

@@ -1,5 +1,6 @@
 // Opens the window, draws one frame after the other and scales everything to the display.
 #include "backend/debug_worker.hpp"
+#include "backend/system_settings.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
 #include "ui/language.hpp"
@@ -110,20 +111,14 @@ std::optional<std::string> read_file(const std::string& path) {
     return std::string(static_cast<const char*>(content.get()), size);
 }
 
-// The file that keeps the choice of the user: %APPDATA%\tashdeb\language.txt on Windows,
-// ~/.local/share/tashdeb/language.txt on Linux. Empty if there is no such place.
-std::string language_setting() {
-    const std::unique_ptr<char, SdlFree> folder(SDL_GetPrefPath(nullptr, "tashdeb"));
-    return folder ? std::string(folder.get()) + "language.txt" : std::string();
-}
-
 void save_language(const std::string& code) {
     const std::string path = language_setting();
-    SDL_RWops* file = path.empty() ? nullptr : SDL_RWFromFile(path.c_str(), "wb");
+    SDL_RWops* file =
+        path.empty() || !make_settings_folder() ? nullptr : SDL_RWFromFile(path.c_str(), "wb");
     const bool is_written =
         file != nullptr && SDL_RWwrite(file, code.data(), 1, code.size()) == code.size();
     if ((file != nullptr && SDL_RWclose(file) != 0) || !is_written) {
-        std::fprintf(stderr, "tashdeb: cannot save the language: %s\n", SDL_GetError());
+        std::fprintf(stderr, "tashdeb: cannot save the language in '%s'\n", path.c_str());
     }
 }
 

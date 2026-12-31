@@ -45,6 +45,7 @@
     X(rule_flag_changed, 1) \
     X(rule_rip_reached, 1) \
     X(enter_path, 0) \
+    X(press_launch, 0) \
     X(running, 0) \
     X(running_library, 0) \
     X(running_until, 1) \

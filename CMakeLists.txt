@@ -138,6 +138,7 @@ add_library(tashdeb_engine STATIC
   src/backend/library_exit.cpp
   src/backend/folder_listing.cpp
   src/backend/system_fonts.cpp
+  src/backend/system_settings.cpp
   src/backend/debug_worker.cpp)
 tashdeb_warnings(tashdeb_engine)
 target_include_directories(tashdeb_engine PUBLIC src)
