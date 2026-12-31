@@ -12,6 +12,7 @@
 
 #include "backend/debug_backend.hpp"
 #include "backend/debug_worker.hpp"
+#include "backend/folder_listing.hpp"
 #include "backend/step_recorder.hpp"
 #include "core/decoder.hpp"
 
@@ -280,6 +281,16 @@ void test_launch_and_step() {
 void test_launch_errors() {
     const auto backend = create_native_backend();
     std::string err;
+    // A message box of Windows would wait forever.
+    std::atomic<bool> pause = false;
+    std::atomic<bool> is_done = false;
+    backend->set_pause_flag(&pause);
+    std::thread watchdog([&] {
+        for (int i = 0; i < 600 && !is_done; ++i) {
+            std::this_thread::sleep_for(50ms);
+        }
+        pause = !is_done;
+    });
     const std::string missing = g_micro + ".missing";
     CHECK(!backend->launch(missing, {}, err));
     CHECK(err == "cannot run " + missing + ": there is no such file");
@@ -318,13 +329,25 @@ void test_launch_errors() {
 #endif
     CHECK(no_library == "the program stopped before its entry point: "
                         "a library that it needs is missing or does not fit");
+    std::ofstream(broken, std::ios::binary) << content;
     {
-        const std::ofstream writer(broken, std::ios::binary | std::ios::app);
+#ifdef _WIN32
+        // Windows starts a program while another one writes to it, but not a locked one.
+        const HANDLE lock = ::CreateFileA(broken.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                          FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lock != INVALID_HANDLE_VALUE);
+        CHECK(find_path_kind(broken) == PathKind::Busy);  // known before the launch
+#else
+        const std::ofstream lock(broken, std::ios::binary | std::ios::app);
+#endif
         CHECK(!backend->launch(broken, {}, err));
         CHECK(err == "cannot run " + broken + ": another program is using it");
+#ifdef _WIN32
+        ::CloseHandle(lock);
+#endif
     }
+
     // Permission is only known after the launch.
-    std::ofstream(broken, std::ios::binary) << content;
 #ifdef _WIN32
     CHECK(std::system(("icacls \"" + broken + "\" /deny *S-1-1-0:(X) > nul").c_str()) == 0);
 #else
@@ -332,6 +355,9 @@ void test_launch_errors() {
 #endif
     CHECK(!backend->launch(broken, {}, err));
     CHECK(err == "cannot run " + broken + ": access was denied");
+    is_done = true;
+    watchdog.join();
+    CHECK(!pause);
     std::filesystem::remove(broken);
     CHECK(!backend->is_running());
 }
