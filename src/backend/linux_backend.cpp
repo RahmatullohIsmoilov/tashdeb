@@ -82,7 +82,27 @@ template <typename T>
 }
 
 [[nodiscard]] std::string errno_text(const char* what, int error) {
-    return std::string(what) + ": " + std::strerror(error);
+    const auto reason = [&]() -> const char* {
+        switch (error) {
+            case ENOENT: return "there is no such file";
+            case EACCES:
+            case EPERM: return "access was denied";
+            case ENOEXEC: return "it is not a program for this system";
+            default: return std::strerror(error);
+        }
+    };
+    return std::string(what) + ": " + reason();
+}
+
+[[nodiscard]] const char* signal_name(int signal) {
+    switch (signal) {
+        case SIGSEGV: return "segmentation fault";
+        case SIGBUS: return "bus error";
+        case SIGFPE: return "arithmetic error";
+        case SIGILL: return "illegal instruction";
+        case SIGABRT: return "aborted";
+        default: return ::strsignal(signal);
+    }
 }
 
 struct Thread {
@@ -648,9 +668,9 @@ StopReason LinuxBackend::report_fault(const Event& fault, std::string& err) {
                   fault.address};
     std::ostringstream text;
     if (fault.signal == SIGTRAP) {
-        text << "int3 in the target";
+        text << "int3 in the program";
     } else {
-        text << ::strsignal(fault.signal);
+        text << signal_name(fault.signal);
     }
     text << " (signal " << fault.signal << ") at 0x" << std::hex << fault.address;
     err = text.str();
@@ -658,14 +678,14 @@ StopReason LinuxBackend::report_fault(const Event& fault, std::string& err) {
 }
 
 StopReason LinuxBackend::report_exit(std::string& err) {
-    err = "target exited with code " + std::to_string(last_stop_.code);
+    err = "the program ended with code " + std::to_string(last_stop_.code);
     return StopReason::TargetExited;
 }
 
 StopReason LinuxBackend::report_exec(std::string& err) {
     std::string ignored;
     (void)load_image_info(ignored);
-    (void)report(StopReason::Exception, err, "the target replaced itself with another program");
+    (void)report(StopReason::Exception, err, "the program replaced itself with another one");
     last_stop_.code = SIGTRAP;
     return StopReason::Exception;
 }
@@ -752,7 +772,7 @@ bool LinuxBackend::step_thread(pid_t tid, std::string& err) {
 
 bool LinuxBackend::step_only(std::string& err) {
     if (pid_ == 0) {
-        (void)report(StopReason::Error, err, "no target is running");
+        (void)report(StopReason::Error, err, "no program is running");
         return false;
     }
     if (!pending_faults_.empty()) {
@@ -775,7 +795,7 @@ bool LinuxBackend::step_instruction(StepSnapshot& out, std::string& err) {
     }
     const auto regs = read_registers(pid_);
     if (!regs) {
-        (void)report(StopReason::Error, err, "cannot read the target's registers");
+        (void)report(StopReason::Error, err, "cannot read the registers of the program");
         return false;
     }
     out.curr_regs = *regs;
@@ -905,7 +925,7 @@ StopReason LinuxBackend::run_native(const RunRequest& req, std::string& err) {
 StopReason LinuxBackend::run_until_address(const RunRequest& request, StepSnapshot& out,
                                            std::string& err) {
     if (pid_ == 0) {
-        return report(StopReason::Error, err, "no target is running");
+        return report(StopReason::Error, err, "no program is running");
     }
     RunRequest req = request;
     if (req.thread_id == 0) {
@@ -946,7 +966,7 @@ bool LinuxBackend::start_child(const std::string& exe_path, const std::vector<st
     Pipe go;      // the child waits here until it is attached
     Pipe failed;  // carries errno if exec fails
     if (!go.open() || !failed.open()) {
-        err = errno_text("cannot create a pipe", errno);
+        err = errno_text("cannot start a process", errno);
         return false;
     }
     // Prepared before fork(): the child may only make async-signal-safe calls.
@@ -1030,7 +1050,7 @@ bool LinuxBackend::load_image_info(std::string& err) {
     }
     const auto regs = raw_registers(pid_);
     if (entry_ == 0 || !regs || regs->cs != 0x33) {
-        err = "not an x86_64 program";
+        err = "not a native x86_64 program";
         return false;
     }
 

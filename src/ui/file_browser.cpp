@@ -1,6 +1,7 @@
 #include "ui/file_browser.hpp"
 
 #include "ui/draw_util.hpp"
+#include "ui/language.hpp"
 #include "ui/outside_text.hpp"
 
 #include <imgui.h>
@@ -11,8 +12,6 @@
 
 namespace tashdeb {
 namespace {
-
-constexpr const char* kWindow = "Choose a program";
 
 // Draws the end of a long path on one line, because the end says more than the start.
 void draw_path(std::string_view path, FontFallback& fonts) {
@@ -159,17 +158,21 @@ void FileBrowser::handle_keys() {
 
 void FileBrowser::draw_places() {
     ImGui::BeginDisabled(!listing_.parent);
-    if (ImGui::Button("Up")) {
+    if (ImGui::Button(tr_label(Text::up))) {
         go_up();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Home")) {
+    if (ImGui::Button(tr_label(Text::home))) {
         go_to(kHomeFolder);
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    draw_path(listing_.folder.empty() ? "Drives" : std::string_view(listing_.folder), fonts_);
+    if (listing_.folder.empty()) {
+        ImGui::TextUnformatted(tr(Text::drives));
+    } else {
+        draw_path(listing_.folder, fonts_);
+    }
 }
 
 bool FileBrowser::draw_entries(float height) {
@@ -213,19 +216,19 @@ bool FileBrowser::draw_entries(float height) {
 void FileBrowser::draw_status() const {
     ImGui::AlignTextToFramePadding();
     if (path_too_long_) {
-        ImGui::TextColored(vec(color::kRed), "This path is too long");
+        ImGui::TextColored(vec(color::kRed), "%s", tr(Text::path_too_long));
     } else if (loader_.is_loading() && seconds_loading_ > 0.3F) {
-        ImGui::TextDisabled("Opening the folder...");
+        ImGui::TextDisabled("%s", tr(Text::opening_folder));
     } else if (listing_.error == FolderError::AccessDenied) {
-        ImGui::TextColored(vec(color::kRed), "You have no access to this folder");
+        ImGui::TextColored(vec(color::kRed), "%s", tr(Text::no_access));
     } else if (listing_.error == FolderError::Unreadable) {
-        ImGui::TextColored(vec(color::kRed), "This folder cannot be read");
+        ImGui::TextColored(vec(color::kRed), "%s", tr(Text::unreadable));
     } else if (rows_.empty() && !loader_.is_loading()) {
-        ImGui::TextDisabled(filter_[0] != '\0' ? "Nothing here has this name"
-                                               : "No programs or folders here");
+        ImGui::TextDisabled("%s",
+                            tr(filter_[0] != '\0' ? Text::no_match : Text::empty_folder));
     } else {
-        ImGui::TextDisabled(listing_.is_cut ? "Too many entries, some are not shown"
-                                            : "Folders and programs only");
+        ImGui::TextDisabled("%s", tr(listing_.is_cut ? Text::too_many_entries
+                                                     : Text::folders_and_programs));
     }
 }
 
@@ -233,8 +236,9 @@ std::optional<std::string> FileBrowser::draw() {
     if (!is_open_) {
         return std::nullopt;
     }
+    const char* title = tr_label(Text::choose_program);
     if (std::exchange(must_open_, false)) {
-        ImGui::OpenPopup(kWindow);
+        ImGui::OpenPopup(title);
     }
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Appearing, {0.5F, 0.5F});
@@ -242,7 +246,7 @@ std::optional<std::string> FileBrowser::draw() {
                               std::min(ImGui::GetFrameHeight() * 21, viewport->WorkSize.y * 0.9F)},
                              ImGuiCond_Appearing);
     bool stays = true;
-    if (!ImGui::BeginPopupModal(kWindow, &stays,
+    if (!ImGui::BeginPopupModal(title, &stays,
                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
         forget();
         return std::nullopt;
@@ -256,7 +260,7 @@ std::optional<std::string> FileBrowser::draw() {
     }
     ImGui::PushID(visit_);
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::InputTextWithHint("##filter", "Type a part of the name", filter_.data(),
+    if (ImGui::InputTextWithHint("##filter", tr(Text::filter_hint), filter_.data(),
                                  filter_.size())) {
         fonts_.need(filter_.data());
         apply_filter();
@@ -267,15 +271,16 @@ std::optional<std::string> FileBrowser::draw() {
     bool is_confirmed = draw_entries(-ImGui::GetFrameHeightWithSpacing());
 
     const float padding = ImGui::GetStyle().FramePadding.x * 2;
-    const float buttons = ImGui::CalcTextSize("Open").x + ImGui::CalcTextSize("Cancel").x +
+    const float buttons = ImGui::CalcTextSize(tr(Text::open)).x +
+                          ImGui::CalcTextSize(tr(Text::cancel)).x +
                           padding * 2 + ImGui::GetStyle().ItemSpacing.x;
     draw_status();
     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - buttons);
     ImGui::BeginDisabled(selected() == nullptr);
-    is_confirmed |= ImGui::Button("Open");
+    is_confirmed |= ImGui::Button(tr_label(Text::open));
     ImGui::EndDisabled();
     ImGui::SameLine();
-    const bool is_cancelled = ImGui::Button("Cancel") || !stays ||
+    const bool is_cancelled = ImGui::Button(tr_label(Text::cancel)) || !stays ||
                               ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     is_confirmed |= ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                     ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);

@@ -15,12 +15,16 @@ namespace tashdeb {
 class OutsideText {
 public:
     OutsideText(std::string_view text, FontFallback& fonts);
+    // For a text that is safe and in order already, as from translate_message().
+    static OutsideText ready(std::string_view text, FontFallback& fonts);
 
     [[nodiscard]] float width() const;
     void draw(ImVec2 position, ImU32 color) const;
     void item(ImU32 color) const;  // like ImGui::TextUnformatted()
 
 private:
+    OutsideText() = default;
+
     // Calls draw_piece(offset, begin, end) for letters, and for every mark with the offset
     // that puts it over its letter. Returns the width.
     template <typename DrawPiece>

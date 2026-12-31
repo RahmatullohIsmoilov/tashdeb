@@ -20,7 +20,10 @@ namespace tashdeb {
 // Writes a zero at the end and returns the length without it. `out` needs room for 3
 // bytes for every 2 of the text, and at most kMaxOrdered characters are kept.
 inline constexpr std::size_t kMaxOrdered = 1024;
+//
+// `is_right_to_left` is for whole sentences in such a language: they start at the right,
+// numbers and Latin words in them keep their own order, and "/" separates nothing.
 std::size_t order_text(std::string_view text, std::span<char> out,
-                       bool (*has_glyph)(unsigned int code));
+                       bool (*has_glyph)(unsigned int code), bool is_right_to_left = false);
 
 }  // namespace tashdeb

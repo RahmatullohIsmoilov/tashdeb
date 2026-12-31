@@ -43,7 +43,9 @@ struct WorkerStatus {
     RegisterSet registers{};       // refreshed at each stop and a few times a second in a run
     std::pair<std::uint64_t, std::uint64_t> user_code_range{};
     std::uint32_t main_thread_id = 0;
-    std::array<char, 192> message{};  // zero-terminated; empty if there is nothing to say
+    // Zero-terminated; empty if there is nothing to say. Long enough for a path. In English,
+    // word for word as in languages/en.txt, where the UI finds the translation.
+    std::array<char, 768> message{};
 };
 
 // Runs the debugger backend on its own thread. Every member function may be called

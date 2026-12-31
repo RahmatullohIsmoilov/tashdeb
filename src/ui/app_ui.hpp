@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tashdeb {
@@ -36,7 +37,7 @@ class AppUi {
 public:
     AppUi(DebugWorker& worker, const TraceTimeline& timeline);
 
-    // Before ImGui::NewFrame(), because fonts cannot change during a frame.
+    // Before ImGui::NewFrame(), because neither fonts nor texts can change during a frame.
     void prepare_frame();
     // One frame, between ImGui::NewFrame() and ImGui::Render().
     void draw();
@@ -52,6 +53,11 @@ public:
     void run_until_match(const BitTriggerRule& rule);
     void set_mode(SpeedMode mode);
     void set_user_code_only(bool enabled);
+    void set_language(std::string code);  // as in use_language(), from the next frame on
+    // The language that the user picked in the window, once. Empty if there is none.
+    [[nodiscard]] std::string take_picked_language() {
+        return std::exchange(picked_language_, {});
+    }
 
     [[nodiscard]] SpeedMode mode() const noexcept { return mode_; }
     [[nodiscard]] bool user_code_only() const noexcept { return user_code_only_; }
@@ -93,6 +99,7 @@ private:
 
     void refresh();
     void refresh_position();
+    void refresh_message();
     void choose_canvas_step();
     void refresh_listing();
     [[nodiscard]] bool keep_listing();
@@ -108,6 +115,7 @@ private:
     void draw_transport_row();
     void draw_speed_controls();
     void draw_trigger_popup();
+    void draw_language_choice();
     void draw_timeline_row();
     void draw_status_row();
     void draw_dock_space(float top);
@@ -130,6 +138,11 @@ private:
     std::array<char, FileBrowser::kPathSize> path_{};
     FontFallback fonts_;
     FileBrowser browser_{fonts_};
+    std::string next_language_ = "en";  // to be used from the next frame on
+    std::string picked_language_;
+    std::string message_;             // of the worker, in the chosen language
+    decltype(WorkerStatus::message) message_source_{};
+    bool is_message_old_ = false;     // the language or the fonts changed
     std::string args_path_;  // the arguments belong to this program only
     std::vector<std::string> args_;
 

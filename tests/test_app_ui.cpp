@@ -5,6 +5,7 @@
 #include "backend/system_fonts.hpp"
 #include "core/trace_timeline.hpp"
 #include "ui/app_ui.hpp"
+#include "ui/language.hpp"
 #include "ui/outside_text.hpp"
 #include "ui/safe_text.hpp"
 #include "ui/text_order.hpp"
@@ -88,7 +89,10 @@ struct Interface {
         apply_theme(scale);
         frame();
     }
-    ~Interface() { ImGui::DestroyContext(); }
+    ~Interface() {
+        ImGui::DestroyContext();
+        (void)use_language("en", nullptr);
+    }
     Interface(const Interface&) = delete;
     Interface& operator=(const Interface&) = delete;
 
@@ -1081,6 +1085,305 @@ void test_huge_folder() {
     std::printf("  the slowest search takes %.1f ms\n", spent.count());
 }
 
+const char* text_at_index(std::size_t i) { return tr(static_cast<Text>(i)); }
+
+// Every file in languages/ must be good, and English must be complete.
+void test_language_files() {
+    CHECK(current_language().code == "en" && current_language().name == "English");
+    for (std::size_t i = 0; i < kTextCount; ++i) {
+        const std::string_view text = text_at_index(i);
+        std::size_t values = 0;
+        for (std::size_t at = 0; (at = text.find("\xEE\x80", at)) != text.npos; ++at) {
+            ++values;
+        }
+        if (!CHECK(values == kTextValues[i])) {
+            std::printf("  en.txt: %s\n", text_at_index(i));
+        }
+    }
+    for (const LanguageFile& file : embedded_languages()) {
+        const LanguageReport report = check_language(file.content);
+        CHECK(report.problems.empty());
+        for (const std::string& problem : report.problems) {
+            std::printf("  %.*s.txt, %s\n", static_cast<int>(file.code.size()), file.code.data(),
+                        problem.c_str());
+        }
+        CHECK(file.code != "en" || report.missing.empty());
+        std::printf("  %.*s: %zu of %zu texts\n", static_cast<int>(file.code.size()),
+                    file.code.data(), kTextCount - report.missing.size(), kTextCount);
+    }
+    CHECK(!use_language("none", nullptr));
+    CHECK(current_language().code == "en");
+}
+
+void test_fill_text() {
+    add_language("qq", "\xEF\xBB\xBFlanguage = Test\r\nrewound = 100% {total}: {step}\r\n"
+                       "steps_per_second = 5% {speed}%s\r\nstep_tip = a\\nb\r\nlaunch =\r\n");
+    CHECK(use_language("qq", nullptr));
+    CHECK(current_language().name == "Test");
+    CHECK(std::string(filled<Text::rewound>(3, 7).data()) == "100% 7: 3");  // in its own order
+    CHECK(std::string(slider_format<Text::steps_per_second>("%.1f").data()) == "5%% %.1f%%s");
+    CHECK(std::string(tr(Text::step_tip)) == "a\nb");
+    CHECK(std::string(tr(Text::launch)) == "Launch");  // an empty line is not translated yet
+    CHECK(std::string(tr_label(Text::launch)) == "Launch###launch");
+    CHECK(std::string(filled<Text::reads>("8 bytes", TextValue::hex(255)).data()) ==
+          "Reads 8 bytes at 0xff");
+    CHECK(std::string(filled<Text::steps>(~std::uint64_t{0}).data()) ==
+          "Steps 18446744073709551615");
+    const std::string longest(5000, 'x');  // a value that does not fit is cut
+    CHECK(std::string_view(filled<Text::ended>(longest.c_str()).data()).size() == 1023);
+    const std::string letters = "x" + repeated(u8"ж", 2000);
+    const FilledText cut = filled<Text::step_handler>(letters.c_str());
+    CHECK((static_cast<unsigned char>(std::string_view(cut.data()).back()) & 0xC0U) == 0x80);
+    (void)use_language("en", nullptr);
+}
+
+// Files from strangers: every broken text is reported and stays English.
+void test_broken_languages() {
+    const std::vector<std::string> bad = {
+        "launch",                                    // no "="
+        "no_such_text = x",
+        "steps = without the value",
+        "steps = {count} {count}",
+        "steps = {count} {other}",
+        "steps = {other}",
+        "steps = {count",
+        "steps = count} {count}",
+        "steps = {} {count}",
+        "steps = %s %n {count} ## x",
+        "steps = {count} \\x",
+        "steps = {count} \\",
+        "steps = {count} \x1B[2J",
+        "steps = {count} \xFF\xC0\xAF",
+        utf8(u8"steps = {count} \u202Etxt"),
+        utf8(u8"steps = {count} \u200B"),
+        utf8(u8"steps = {count} \uE001"),            // stands for a value inside of Tashdeb
+        "steps = {count} a" + repeated(u8"\u0301", 9),
+        "steps = {count} " + std::string(100'000, 'x'),
+        "language =\nsteps = x",
+        "language = " + std::string(500, 'x'),
+        std::string(300 * 1024, '\n'),
+        std::string("steps = {count} \0", 17)};
+    const std::string english = filled<Text::steps>(5).data();
+    for (const std::string& line : bad) {
+        const std::string content = "language = Bad\n" + line + "\nstop = Halt";
+        CHECK(!check_language(content).problems.empty());
+        add_language("qq", content);
+        REQUIRE(use_language("qq", nullptr));
+        CHECK(filled<Text::steps>(5).data() == english);
+        CHECK(line.size() > 256 * 1024 || std::string(tr(Text::stop)) == "Halt");
+    }
+    const std::string twice = "language = Bad\nstop = One\nstop = Two";
+    CHECK(check_language(twice).problems.size() == 1);
+    CHECK(check_language(std::string(200'000, 'x') + "=").problems.front().size() < 200);
+    CHECK(check_language(repeated(u8"x\n", 50'000)).problems.size() <= 51);
+
+    // Random damage to the English file. Whatever comes out must draw.
+    const std::string_view good = std::ranges::find(embedded_languages(), "en",
+                                                    &LanguageFile::code)->content;
+    std::uint32_t random = 12345;
+    const auto next = [&random](std::size_t below) {
+        random = random * 1664525 + 1013904223;
+        return static_cast<std::size_t>(random >> 8) % below;
+    };
+    Interface app;
+    REQUIRE(app.launch(g_micro));
+    app.press(ImGuiKey_F10);
+    REQUIRE(app.settle());
+    for (int round = 0; round < 200; ++round) {
+        std::string content(good);
+        for (int i = 0; i < 300; ++i) {
+            constexpr std::string_view kNasty = "%{}\\#=n\n\xEE\x80\x81\xD9\x85\xFF\0s ";
+            content[next(content.size())] = kNasty[next(kNasty.size())];
+        }
+        add_language("qq", content);
+        app.ui.set_language("qq");
+        app.frame();
+        app.frame();
+    }
+    CHECK(app.worker.status().state == WorkerState::Stopped);
+}
+
+// A language in which every text is its own name with the values: "steps" is "[steps {count}]".
+// It shows which texts of the window do not come from the language files.
+std::string names_as_language() {
+    const std::string_view english =
+        std::ranges::find(embedded_languages(), "en", &LanguageFile::code)->content;
+    std::string content = "language = Names\n";
+    for (std::size_t at = 0; at < english.size();) {
+        const std::size_t end = std::min(english.find('\n', at), english.size());
+        const std::string_view line = english.substr(at, end - at);
+        at = end + 1;
+        const std::size_t equals = line.find(" = ");
+        if (line.starts_with("#") || line.starts_with("language =") || equals == line.npos) {
+            continue;
+        }
+        const std::string name(line.substr(0, equals));
+        content += name + " = [" + name;
+        for (std::size_t i = line.find('{'); i != line.npos; i = line.find('{', i + 1)) {
+            content += " " + std::string(line.substr(i, line.find('}', i) - i + 1));
+        }
+        content += "]\n";
+    }
+    return content;
+}
+
+// The debugger speaks English. Everything it says needs a text that can be translated.
+void test_translated_messages() {
+    const std::string names = names_as_language();
+    const LanguageReport report = check_language(names);
+    CHECK(report.problems.empty() && report.missing.empty());
+    add_language("qq", names);
+    REQUIRE(use_language("qq", nullptr));
+    const auto all_glyphs = [](unsigned int) { return true; };
+    const auto becomes = [&](const std::string& message, const std::string& wanted) {
+        const std::string result = translate_message(message, all_glyphs);
+        if (!CHECK(result == wanted)) {
+            std::printf("  %s: %s\n", message.c_str(), result.c_str());
+        }
+    };
+    becomes("", "");
+    becomes("no program is running", "[no_target]");
+    becomes("no program is running today", "no program is running today");
+    becomes("cannot run /a: b/c: there is no such file", "[cannot_run /a: b/c [no_such_file]]");
+    becomes("cannot run /a: Some reason (error 5)", "[cannot_run /a Some reason (error 5)]");
+    becomes("access violation (code 0xc0000005) at 0x8", "[crash [access_violation] 0xc0000005 0x8]");
+    becomes("the program stopped before its entry point: the program ended with code 3",
+          "[stopped_early [exited 3]]");
+    becomes("\x1B[2J\xFF", "?[2J?");
+    std::string deep;
+    for (int i = 0; i < 50; ++i) {
+        deep += "the program stopped before its entry point: ";
+    }
+    CHECK(translate_message(deep, all_glyphs).starts_with("[stopped_early [stopped_early "));
+
+    // What the debugger of this system really says.
+    Interface app;
+    app.ui.set_language("qq");
+    app.frame();
+    const auto says = [&](const std::string& wanted) {
+        const std::string message = app.worker.status().message.data();
+        const std::string result = translate_message(message, all_glyphs);
+        if (!CHECK(!message.empty() && result.starts_with(wanted))) {
+            std::printf("  %s: %s\n", message.c_str(), result.c_str());
+        }
+    };
+    const ProgramFolder folder;
+    const std::string text_file = folder.text + "/text.exe";
+    std::ofstream(text_file) << "no program";
+    std::filesystem::permissions(text_file, std::filesystem::perms::owner_all);
+    CHECK(!app.launch(folder.text + "/missing.exe"));
+    says("[cannot_run " + folder.text + "/missing.exe [no_such_file]]");
+    CHECK(!app.launch(text_file));
+    says("[cannot_run " + text_file + " [not_a_program]]");
+    CHECK(!app.launch(folder.text));
+    says("[cannot_run " + folder.text + " [access_denied]]");
+    REQUIRE(app.launch(g_edge, {"crash"}));
+    app.worker.run_burst(0);
+    REQUIRE(app.settle());
+#ifdef _WIN32
+    says("[crash [access_violation] ");
+#else
+    says("[crash_signal [segmentation_fault] ");
+#endif
+    app.worker.stop();
+    REQUIRE(app.frames_until([&] { return app.worker.status().state == WorkerState::Exited; }));
+    says("[stopped_by_user]");
+
+    // So do the two texts of Dear ImGui, in the menu of the panels.
+    CHECK(std::string(ImGui::LocalizeGetMsg(ImGuiLocKey_DockingHideTabBar)) ==
+          "[hide_tab_bar]###hide_tab_bar");
+    CHECK(std::string(ImGui::LocalizeGetMsg(ImGuiLocKey_DockingDragToUndockOrMoveNode)) ==
+          "[move_panels_tip]");
+}
+
+void test_choose_language() {
+    // Every text three times as long, so that nothing fits where English did, and the same
+    // name for every button.
+    std::string content = "language = Langtest\n";
+    for (const char* name : {"launch", "stop", "step", "rewind", "play", "pause", "collapse_loop",
+                             "bit_trigger", "user_code_only", "microscope", "burst_heat", "stack",
+                             "operand", "canvas_panel", "memory_panel"}) {
+        content += std::string(name) + utf8(u8" = Один Один Один 100% %s\n");
+    }
+    content += "steps_per_second = %d {speed} %n %s\ntimeline_position = %s {step} %n\n";
+    add_language("qq", content);
+    Interface app;
+    REQUIRE(app.launch(g_edge, {"spin"}));
+    const ImGuiID canvas = ImGui::FindWindowByName("###canvas_panel")->ID;
+    const ImGuiID dock = ImGui::FindWindowByName("###canvas_panel")->DockId;
+    CHECK(dock != 0);
+
+    // The button is in the second row. The popup lists the languages in order.
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+    const float line = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFontSize() +
+                       ImGui::GetStyle().FramePadding.y * 2;
+    const float y = ImGui::GetStyle().WindowPadding.y + line * 1.4F;
+    float x = 1390;
+    for (; x > 900 && context.OpenPopupStack.empty(); x -= 20) {
+        app.click({x, y});
+    }
+    REQUIRE(context.OpenPopupStack.Size == 1);
+    CHECK(app.ui.take_picked_language().empty());
+    app.frame();
+    const ImGuiWindow* popup = context.OpenPopupStack[0].Window;
+    REQUIRE(popup != nullptr);
+    const auto index = std::ranges::find(languages(), "qq", &Language::code) - languages().begin();
+    app.click({popup->Pos.x + 30,
+               popup->Pos.y + ImGui::GetStyle().WindowPadding.y + ImGui::GetTextLineHeight() / 2 +
+                   ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(index)});
+    app.frame();
+    CHECK(current_language().code == "qq");
+    CHECK(app.ui.take_picked_language() == "qq");
+    CHECK(app.ui.take_picked_language().empty());  // once
+    CHECK(ImGui::FindWindowByName("###canvas_panel")->ID == canvas);  // the panels stay
+    CHECK(ImGui::FindWindowByName("###canvas_panel")->DockId == dock);
+
+    // Drawing in another language allocates nothing either, in both views.
+    for (const bool burst : {false, true}) {
+        app.ui.set_mode(burst ? SpeedMode::Burst : SpeedMode::Microscope);
+        app.press(ImGuiKey_F10);
+        REQUIRE(app.settle());
+        finish_animation(app);
+        for (int i = 0; i < 20; ++i) {
+            app.frame();
+        }
+        const std::uint64_t before = t_allocations;
+        t_expect_none = "another language";
+        for (int i = 0; i < 50; ++i) {
+            app.frame();
+        }
+        t_expect_none = nullptr;
+        CHECK(t_allocations == before);
+    }
+    app.ui.set_language("en");
+    app.frame();
+    CHECK(std::string(tr(Text::launch)) == "Launch");
+}
+
+// A sentence in such a language starts at the right. Values keep their own direction.
+void test_right_to_left_language() {
+    const auto any_glyph = [](unsigned int) { return false; };  // no joined forms
+    std::array<char, 200> out{};
+    const auto sentence = [&](const char8_t* text) {
+        return std::string(out.data(), order_text(utf8(text), out, any_glyph, true));
+    };
+    CHECK(sentence(u8"אבג.") == utf8(u8".גבא"));
+    CHECK(sentence(u8"אב F10 גד") == utf8(u8"דג F10 בא"));
+    CHECK(sentence(u8"F10 אב") == utf8(u8"בא F10"));
+    CHECK(sentence(u8"אב (F10)") == utf8(u8"(F10) בא"));
+    CHECK(sentence(u8"אב 12/גד") == utf8(u8"דג/12 בא"));
+    CHECK(sentence(u8"אב, RAX 5 bit") == utf8(u8"RAX 5 bit ,בא"));
+    CHECK(sentence(u8"Launch it!") == "Launch it!");
+
+    add_language("qq", utf8(u8"language = עברית\nrewound = אב {step} גד {total}.\n"
+                            u8"step_tip = אב\\nגד"));
+    REQUIRE(use_language("qq", any_glyph));
+    CHECK(std::string(filled<Text::rewound>(12, "0x7f").data()) == utf8(u8".0x7f דג 12 בא"));
+    CHECK(std::string(tr(Text::step_tip)) == utf8(u8"בא\nדג"));
+    CHECK(std::string(tr(Text::stop)) == "Stop");
+    (void)use_language("en", nullptr);
+}
+
 // Every size, scale and mouse position must draw without an assertion or a crash.
 void test_scales_and_sizes() {
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F}) {
@@ -1132,6 +1435,12 @@ constexpr TestCase kTests[] = {
     {"letter_cache", test_letter_cache},
     {"text_bombs", test_text_bombs},
     {"huge_folder", test_huge_folder},
+    {"language_files", test_language_files},
+    {"fill_text", test_fill_text},
+    {"broken_languages", test_broken_languages},
+    {"translated_messages", test_translated_messages},
+    {"choose_language", test_choose_language},
+    {"right_to_left_language", test_right_to_left_language},
     {"scales_and_sizes", test_scales_and_sizes},
 };
 

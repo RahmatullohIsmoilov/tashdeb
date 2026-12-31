@@ -1,6 +1,7 @@
 #include "ui/bit_canvas.hpp"
 
 #include "ui/draw_util.hpp"
+#include "ui/language.hpp"
 
 #include <algorithm>
 #include <cinttypes>
@@ -382,9 +383,10 @@ void BitCanvas::lay_out_nodes(const Box& area) {
 // ---------------------------------------------------------------------------
 
 void BitCanvas::draw_text(ImVec2 position, ImU32 tint, const char* text, float max_width) const {
-    const auto fits = static_cast<std::size_t>(std::max(max_width / layout_.advance + 0.01F, 0.0F));
-    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), layout_.font, position, tint, text,
-                                        text + std::min(std::strlen(text), fits));
+    const char* end = nullptr;  // behind the last letter that fits
+    ImGui::GetFont()->CalcTextSizeA(layout_.font, max_width + layout_.advance * 0.01F, 0.0F, text,
+                                    nullptr, &end);
+    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), layout_.font, position, tint, text, end);
 }
 
 void BitCanvas::draw_digit(ImVec2 center, bool is_one, ImU32 tint) const {
@@ -439,25 +441,27 @@ void BitCanvas::draw_tooltip(RegisterBit bit, const Frame& frame) const {
     const auto reg = static_cast<std::size_t>(bit.reg);
     const char* flag = bit.reg == RegisterId::RFLAGS ? flag_name(bit.bit) : "?";
     ImGui::PushStyleColor(ImGuiCol_Text, color::kCyan);
-    if (flag[0] != '?') {
-        ImGui::Text("%s bit %d (%s)", kRegisterNames[reg], int{bit.bit}, flag);
-    } else {
-        ImGui::Text("%s bit %d", kRegisterNames[reg], int{bit.bit});
-    }
+    const auto show = [](const FilledText& text) { ImGui::TextUnformatted(text.data()); };
+    show(flag[0] != '?' ? filled<Text::flag_bit_name>(kRegisterNames[reg], int{bit.bit}, flag)
+                        : filled<Text::bit_name>(kRegisterNames[reg], int{bit.bit}));
     ImGui::PopStyleColor();
-    ImGui::Text("Weight 2^%d = %" PRIu64, int{bit.bit}, std::uint64_t{1} << bit.bit);
+    show(filled<Text::bit_weight>(int{bit.bit}, std::uint64_t{1} << bit.bit));
     const std::uint64_t flips = counts_.flips[reg][bit.bit];
-    ImGui::Text("Flipped %" PRIu64 " time%s since launch", flips, flips == 1 ? "" : "s");
-    if (frame.step) {
-        const bool before = test_bit(frame.step->prev_regs.get(bit.reg), bit.bit);
-        const bool after = test_bit(frame.step->curr_regs.get(bit.reg), bit.bit);
-        ImGui::Text("%s step: %d before, %d after", is_backward_ ? "Next" : "Last",
-                    before ? 1 : 0, after ? 1 : 0);
+    if (flips == 1) {
+        ImGui::TextUnformatted(tr(Text::flipped_once));
     } else {
-        ImGui::Text("Now %d", test_bit(frame.registers.get(bit.reg), bit.bit) ? 1 : 0);
+        show(filled<Text::flipped_times>(flips));
+    }
+    if (frame.step) {
+        const int before = test_bit(frame.step->prev_regs.get(bit.reg), bit.bit) ? 1 : 0;
+        const int after = test_bit(frame.step->curr_regs.get(bit.reg), bit.bit) ? 1 : 0;
+        show(is_backward_ ? filled<Text::next_step_bit>(before, after)
+                          : filled<Text::last_step_bit>(before, after));
+    } else {
+        show(filled<Text::bit_now>(test_bit(frame.registers.get(bit.reg), bit.bit) ? 1 : 0));
     }
     if (frame.can_trigger) {
-        ImGui::TextDisabled("Click to run until this bit flips");
+        ImGui::TextDisabled("%s", tr(Text::click_bit));
     }
     ImGui::EndTooltip();
 }
@@ -467,37 +471,44 @@ void BitCanvas::draw_tooltip(RegisterBit bit, const Frame& frame) const {
 // ---------------------------------------------------------------------------
 
 void BitCanvas::draw_flow_caption(const Box& area, const Frame& frame) const {
-    std::array<char, 200> text{};
+    FilledText text{};
     ImU32 tint = color::kText;
-    const char* what = !is_backward_ ? "Last step" : progress() > 0 ? "Going back" : "Next step";
+    const char* what = tr(!is_backward_    ? Text::last_step
+                          : progress() > 0 ? Text::going_back
+                                           : Text::next_step);
     if (!step_) {
         tint = color::kMuted;
         std::snprintf(text.data(), text.size(), "%s",
-                      frame.registers == RegisterSet{} ? "No program is loaded"
-                                                       : "No step yet. Press F10 to run one.");
+                      tr(frame.registers == RegisterSet{} ? Text::no_program : Text::no_step_yet));
     } else if (step_->is_native_run) {
         tint = color::kAmber;
-        std::snprintf(text.data(), text.size(), "%s from %" PRIx64 " to %" PRIx64,
-                      step_->is_library_run ? "Skipped library code" : "Ran at full speed",
-                      step_->prev_regs.rip, step_->curr_regs.rip);
+        const TextValue from = TextValue::hex(step_->prev_regs.rip, false);
+        const TextValue to = TextValue::hex(step_->curr_regs.rip, false);
+        text = step_->is_library_run ? filled<Text::skipped_library>(from, to)
+                                     : filled<Text::ran_full_speed>(from, to);
     } else if (!instruction_) {
-        std::snprintf(text.data(), text.size(), "%s: a handler was entered", what);
+        text = filled<Text::step_handler>(what);
     } else if (step_->rep_count > 1) {
-        std::snprintf(text.data(), text.size(), "%s: %s, %" PRIu64 " iterations", what,
-                      instruction_->text.data(), step_->rep_count);
+        text = filled<Text::step_iterations>(what, instruction_->text.data(), step_->rep_count);
     } else {
-        std::snprintf(text.data(), text.size(), "%s: %s", what, instruction_->text.data());
+        text = filled<Text::step_caption>(what, instruction_->text.data());
     }
 
     struct StageName {
-        const char* name;
+        Text name;
         Stage stage;
     };
     constexpr std::array<StageName, 3> kStages = {
-        {{"1 Fetch", kFetch}, {"2 Operands", kOperands}, {"3 Writeback", kWriteback}}};
+        {{Text::stage_fetch, kFetch},
+         {Text::stage_operands, kOperands},
+         {Text::stage_writeback, kWriteback}}};
     const float advance = char_width();
     const float line = ImGui::GetTextLineHeight();
-    const float left = area.max.x - advance * 34;
+    const float gap = advance * 2.5F;
+    float left = area.max.x - advance;
+    for (const StageName& entry : kStages) {
+        left -= ImGui::CalcTextSize(tr(entry.name)).x + gap;
+    }
     const ImVec4 clip{area.min.x, area.min.y, left - advance, area.max.y};
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddText(nullptr, 0, area.min, tint, text.data(), nullptr, 0, &clip);
@@ -507,18 +518,18 @@ void BitCanvas::draw_flow_caption(const Box& area, const Frame& frame) const {
     float x = left;
     const float now = progress();
     for (const StageName& entry : kStages) {
-        const float width = advance * static_cast<float>(std::strlen(entry.name));
+        const float width = ImGui::CalcTextSize(tr(entry.name)).x;
         const float done =
             std::clamp((now - entry.stage.begin) / (entry.stage.end - entry.stage.begin), 0.0F, 1.0F);
         text_at({x, area.min.y},
                 is_active(entry.stage, now) ? color::kCyan
                 : done > 0                  ? color::kMuted
                                             : color::kZero,
-                entry.name);
+                tr(entry.name));
         const float y = area.min.y + line * 1.1F;
         draw->AddRectFilled({x, y}, {x + width, y + layout_.line * 2}, color::kUnknown);
         draw->AddRectFilled({x, y}, {x + width * done, y + layout_.line * 2}, color::kCyan);
-        x += width + advance * 2.5F;
+        x += width + gap;
     }
 }
 
@@ -583,20 +594,20 @@ void BitCanvas::draw_nodes() const {
         const DataTransferEdge& edge = *node.edge;
         const bool active = is_active(stage_of(edge, has_address), now);
         draw_box(node.box.min, node.box.max, active ? color::kCyan : color::kUnknown, layout_.line);
-        std::array<char, 64> title{};
-        if (edge.kind == TransferKind::FETCH) {
-            std::snprintf(title.data(), title.size(), "Code at RIP %" PRIx64, edge.address);
-        } else if (edge.reg != RegisterId::MEMORY) {
-            std::snprintf(title.data(), title.size(), "%s",
-                          kRegisterNames[static_cast<std::size_t>(edge.reg)]);
-        } else {
-            std::snprintf(title.data(), title.size(), "Memory read %" PRIx64, edge.address);
-        }
+        const TextValue address = TextValue::hex(edge.address, false);
+        const bool is_code = edge.kind == TransferKind::FETCH;
         const float width = node.box.max.x - node.box.min.x - layout_.cell * 1.5F;
         const ImVec2 at{node.box.min.x + layout_.cell, node.box.min.y + layout_.font * 0.2F};
-        draw_text(at, color::kCyan, title.data(), width);
+        if (!is_code && edge.reg != RegisterId::MEMORY) {
+            draw_text(at, color::kCyan, kRegisterNames[static_cast<std::size_t>(edge.reg)], width);
+        } else {
+            draw_text(at, color::kCyan,
+                      (is_code ? filled<Text::code_at_rip>(address)
+                               : filled<Text::memory_read>(address)).data(),
+                      width);
+        }
         if (!edge.value_known) {
-            draw_text({at.x, node.grid.origin.y}, color::kMuted, "The value was not recorded", width);
+            draw_text({at.x, node.grid.origin.y}, color::kMuted, tr(Text::value_unknown), width);
             continue;
         }
         for (int bit = 0; bit < node.grid.bits; ++bit) {
@@ -614,9 +625,9 @@ void BitCanvas::draw_nodes() const {
     }
     if (layout_.hidden_nodes > 0 && layout_.node_count > 0) {
         const Box& last = layout_.nodes[layout_.node_count - 1].box;
-        std::array<char, 32> text{};
-        std::snprintf(text.data(), text.size(), "and %zu more", layout_.hidden_nodes);
-        draw_text({last.min.x, last.max.y}, color::kMuted, text.data(), last.max.x - last.min.x);
+        draw_text({last.min.x, last.max.y}, color::kMuted,
+                  filled<Text::more_sources>(std::uint64_t{layout_.hidden_nodes}).data(),
+                  last.max.x - last.min.x);
     }
 }
 
@@ -641,7 +652,7 @@ void BitCanvas::draw_core() const {
     const bool has_plan = plan_.count > 0;
     draw_box(layout_.decoder.min, layout_.decoder.max, border(has_plan), layout_.line,
              glow(kFetch, 0.45F));
-    title(layout_.decoder, "Instruction decoder", has_plan);
+    title(layout_.decoder, tr(Text::decoder), has_plan);
     // Name and operands on two lines, so that long operands fit.
     std::array<char, 128> name{};
     const char* operands = "";
@@ -670,7 +681,7 @@ void BitCanvas::draw_core() const {
     }
     draw_box(layout_.agu.min, layout_.agu.max, border(has_agu), layout_.line,
              has_agu ? glow(kAddress, 0.6F) : 0);
-    title(layout_.agu, "AGU (addresses)", has_agu);
+    title(layout_.agu, tr(Text::agu), has_agu);
     if (has_agu && now >= kAddress.end && instruction_) {
         const std::uint64_t value = address != nullptr ? address->address
                                     : instruction_->memory_count > 0
@@ -781,15 +792,15 @@ void BitCanvas::draw_memory_write() const {
     ImGui::GetWindowDrawList()->AddLine(box.min, {box.max.x, box.min.y}, color::kUnknown, layout_.line);
     const ImVec2 at{box.min.x + layout_.cell * 0.5F, box.min.y + layout_.font * 0.2F};
     if (edge == nullptr) {
-        draw_text(at, color::kZero, "Memory write: none in this step", width);
+        draw_text(at, color::kZero, tr(Text::memory_write_none), width);
         return;
     }
-    std::array<char, 80> title{};
-    std::snprintf(title.data(), title.size(), "Memory write: %u byte%s at %" PRIx64 "%s", edge->size,
-                  edge->size == 1 ? "" : "s", edge->address,
-                  !edge->value_known ? ", value not recorded"
-                  : edge->size > 8   ? ", first 8 shown"
-                                     : "");
+    const FilledText bytes = byte_count(edge->size);
+    const TextValue address = TextValue::hex(edge->address, false);
+    const FilledText title =
+        !edge->value_known ? filled<Text::memory_write_unknown>(bytes.data(), address)
+        : edge->size > 8   ? filled<Text::memory_write_cut>(bytes.data(), address)
+                           : filled<Text::memory_write>(bytes.data(), address);
     draw_text(at, color::kCyan, title.data(), width);
     if (!edge->value_known) {
         return;
@@ -968,16 +979,18 @@ void BitCanvas::draw_flow(const Box& area, const Frame& frame) {
 void BitCanvas::draw_heat_caption(const Box& area) const {
     const float advance = char_width();
     const float line = ImGui::GetTextLineHeight();
-    constexpr const char* kLow = "never";
-    constexpr const char* kHigh = "every 10 steps or more often";
+    const char* low = tr(Text::heat_low);
+    const char* high = tr(Text::heat_high);
+    const float low_width = ImGui::CalcTextSize(low).x;
     const float bar = advance * 16;
-    const float total = bar + advance * static_cast<float>(std::strlen(kLow) + std::strlen(kHigh) + 2);
+    const float total = bar + low_width + ImGui::CalcTextSize(high).x + advance * 2;
     float x = area.max.x - total;
     const ImVec4 clip{area.min.x, area.min.y, x - advance, area.max.y};
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddText(nullptr, 0, area.min, color::kText, "How often each bit flips", nullptr, 0, &clip);
-    text_at({x, area.min.y}, color::kMuted, kLow);
-    x += advance * static_cast<float>(std::strlen(kLow) + 1);
+    draw->AddText(nullptr, 0, area.min, color::kText, tr(Text::heat_title), nullptr, 0,
+                  &clip);
+    text_at({x, area.min.y}, color::kMuted, low);
+    x += low_width + advance;
     constexpr int kSegments = 32;
     for (int i = 0; i < kSegments; ++i) {
         const float step = bar / kSegments;
@@ -985,7 +998,7 @@ void BitCanvas::draw_heat_caption(const Box& area) const {
         draw->AddRectFilled({left, area.min.y + line * 0.15F}, {left + step, area.min.y + line * 0.85F},
                             thermal(static_cast<float>(i) / (kSegments - 1)));
     }
-    text_at({x + bar + advance, area.min.y}, color::kMuted, kHigh);
+    text_at({x + bar + advance, area.min.y}, color::kMuted, high);
 }
 
 void BitCanvas::draw_heat_core(const Frame& frame) const {
@@ -1000,7 +1013,7 @@ void BitCanvas::draw_heat_core(const Frame& frame) const {
     draw_box(layout_.alu.min, layout_.alu.max, border, layout_.line * 2, beat);
     const float inner = (kCoreWidth - 1.5F) * cell;
     draw_text({layout_.decoder.min.x + cell, layout_.decoder.min.y + layout_.font * 0.2F},
-              color::kMuted, "Last instruction", inner);
+              color::kMuted, tr(Text::last_instruction), inner);
     draw_text({layout_.alu.min.x + cell, layout_.alu.min.y + layout_.font * 0.2F},
               color::kMuted, "ALU", inner);
     float flips = 0;
@@ -1010,11 +1023,9 @@ void BitCanvas::draw_heat_core(const Frame& frame) const {
         }
     }
     if (recent_steps_ > 0) {
-        std::array<char, 32> text{};
-        std::snprintf(text.data(), text.size(), "%.1f bits per step",
-                      static_cast<double>(flips / recent_steps_));
+        const TextValue average(static_cast<double>(flips / recent_steps_), 1);
         draw_text({layout_.alu.min.x + cell, layout_.alu.center().y - layout_.font * 0.3F},
-                  color::kText, text.data(), inner);
+                  color::kText, filled<Text::bits_per_step>(average).data(), inner);
     }
     if (has_instruction) {
         draw_text({layout_.decoder.min.x + cell, layout_.decoder.min.y + layout_.font * 1.5F},

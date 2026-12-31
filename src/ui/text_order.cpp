@@ -137,11 +137,12 @@ std::size_t find_closing(std::span<const Letter> name, std::size_t opening) {
     return name.size();
 }
 
-// A name between two separators. What it holds never moves out of it.
-void order_name(std::span<Letter> name) {
+// A name between two separators, or a sentence. What it holds never moves out of it.
+// `base` is the direction of the whole: Left or Right.
+void order_name(std::span<Letter> name, Kind base) {
     // Marks belong to their letter. Digits behind an Arabic letter are Arabic ones, and
     // behind a Latin letter they are part of its word.
-    Kind strong = Kind::Left;
+    Kind strong = base;
     for (std::size_t i = 0; i < name.size(); ++i) {
         Kind& kind = name[i].kind;
         if (is_mark(name[i].code)) {
@@ -165,7 +166,7 @@ void order_name(std::span<Letter> name) {
             name[i].kind = before;
         }
     }
-    strong = Kind::Left;
+    strong = base;
     for (Letter& letter : name) {
         if (letter.kind <= Kind::Arabic) {
             strong = letter.kind;
@@ -188,33 +189,41 @@ void order_name(std::span<Letter> name) {
         const auto is_other = [](const Letter& letter) {
             return letter.kind != Kind::Left && letter.kind != Kind::Neutral;
         };
-        if (std::ranges::any_of(inside, is_left)) {
-            name[i].kind = name[end].kind = Kind::Left;
-        } else if (std::ranges::any_of(inside, is_other)) {
+        const bool has_left = std::ranges::any_of(inside, is_left);
+        const bool has_right = std::ranges::any_of(inside, is_other);
+        if (base == Kind::Left ? has_left : has_right) {
+            name[i].kind = name[end].kind = base;
+        } else if (has_left || has_right) {
+            const Kind opposite = base == Kind::Left ? Kind::Right : Kind::Left;
             std::size_t before = i;
             while (before > 0 && name[before - 1].kind == Kind::Neutral) {
                 --before;
             }
-            const bool agrees = before > 0 && is_other(name[before - 1]);
-            name[i].kind = name[end].kind = agrees ? Kind::Right : Kind::Left;
+            const bool agrees = before > 0 && (base == Kind::Left ? is_other(name[before - 1])
+                                                                  : is_left(name[before - 1]));
+            name[i].kind = name[end].kind = agrees ? opposite : base;
         }
     }
-    // Signs and spaces between two pieces from right to left go along with them.
+    // Signs and spaces between two pieces that run against the whole go along with them.
     for (std::size_t i = 0; i < name.size();) {
         std::size_t end = i;
         while (end < name.size() && name[end].kind == Kind::Neutral) {
             ++end;
         }
-        const bool goes_right = i > 0 && end < name.size() && name[i - 1].kind != Kind::Left &&
-                                name[end].kind != Kind::Left;
+        Kind kind = base;
+        if (i > 0 && end < name.size() &&
+            (name[i - 1].kind == Kind::Left) == (name[end].kind == Kind::Left)) {
+            kind = name[end].kind == Kind::Left ? Kind::Left : Kind::Right;
+        }
         for (std::size_t k = i; k < end; ++k) {
-            name[k].kind = goes_right ? Kind::Right : Kind::Left;
+            name[k].kind = kind;
         }
         i = std::max(end, i + 1);
     }
     for (Letter& letter : name) {
         const bool is_number = letter.kind == Kind::Number || letter.kind == Kind::ArabicNumber;
-        letter.level = letter.kind == Kind::Left ? 0 : (is_number ? 2 : 1);
+        const std::uint8_t left_level = base == Kind::Left ? 0 : 2;
+        letter.level = letter.kind == Kind::Left ? left_level : (is_number ? 2 : 1);
         if (letter.level == 1) {
             letter.code = mirrored(letter.code);
         }
@@ -270,7 +279,7 @@ bool has_right_to_left(std::string_view text) {
 }
 
 std::size_t order_text(std::string_view text, std::span<char> out,
-                       bool (*has_glyph)(unsigned int code)) {
+                       bool (*has_glyph)(unsigned int code), bool is_right_to_left) {
     if (out.empty()) {
         return 0;
     }
@@ -330,8 +339,9 @@ std::size_t order_text(std::string_view text, std::span<char> out,
 
     std::size_t start = 0;
     for (std::size_t i = 0; i <= kept; ++i) {
-        if (i == kept || is_separator(letters[i].code)) {
-            order_name(std::span(letters).subspan(start, i - start));
+        if (i == kept || (!is_right_to_left && is_separator(letters[i].code))) {
+            order_name(std::span(letters).subspan(start, i - start),
+                       is_right_to_left ? Kind::Right : Kind::Left);
             start = i + 1;
         }
     }
