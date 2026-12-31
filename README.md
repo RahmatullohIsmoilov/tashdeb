@@ -16,7 +16,7 @@ Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilo
 .\tashdeb.exe --target .\target_micro.exe
 ```
 
-Before version 1.0, anything can change from one version to the next. The release notes say what changed.
+Before version 1.0, anything can change from one version to the next. The release notes say what changed, and the [roadmap](#roadmap) says what is planned.
 
 ## Build
 
@@ -88,3 +88,11 @@ A trigger on an address (**Bit-Trigger**, "RIP reaches address") stops there any
 # Windows
 .\build\Release\bench_step.exe .\build\Release\target_micro.exe
 ```
+
+## Roadmap
+
+After v0.1.0, in this order. Plans can change.
+
+1. **v0.2.0, edit bits:** click a `0` or `1` in a stopped program, see the instruction change at once, then step through it.
+2. **v0.3.0, build a program:** start from an empty program, add instructions as bits or as text such as `mov ecx, 5`, and save the result as a real Windows or Linux program.
+3. **Later, video and audio:** look into video and audio bitstreams the same way. No version is set yet.

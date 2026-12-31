@@ -122,7 +122,7 @@ jobs:
           sha256sum tashdeb-linux-x86_64.tar.gz tashdeb-windows-x64.zip > SHA256SUMS.txt
           notes=""
           case "$TAG" in
-            v0.*) notes="Before version 1.0, anything can change from one version to the next. The release notes say what changed." ;;
+            v0.*) notes="Before version 1.0, anything can change from one version to the next. The release notes say what changed. What is planned next is in the [roadmap](https://github.com/$GITHUB_REPOSITORY#roadmap)." ;;
           esac
           # The list of changes follows below the notes.
           gh release create "$TAG" --verify-tag --title "$version" --notes "$notes" --generate-notes \
