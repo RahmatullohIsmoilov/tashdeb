@@ -17,4 +17,9 @@ void release_unused_memory();
 // comes back by itself, page by page, when it is touched. Only for a longer rest.
 void hand_back_memory();
 
+// Closes the console window that Windows opens for Tashdeb when it is started with a double
+// click. A console that was there before, as in cmd, stays connected. Windows 11 24H2 and
+// newer open none in the first place, see tashdeb.manifest.
+void close_own_console();
+
 }  // namespace tashdeb

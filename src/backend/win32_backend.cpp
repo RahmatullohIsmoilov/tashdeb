@@ -117,6 +117,22 @@ private:
 }
 
 // Quotes one argument the way the C runtime of the target takes it apart again.
+bool is_console_program(const std::wstring& path) {
+    const HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const UniqueHandle owner(file);
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    DWORD size = 0;
+    return ::ReadFile(file, &dos, sizeof(dos), &size, nullptr) != FALSE && size == sizeof(dos) &&
+           ::SetFilePointer(file, dos.e_lfanew, nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+           ::ReadFile(file, &nt, sizeof(nt), &size, nullptr) != FALSE && size == sizeof(nt) &&
+           nt.OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI;
+}
+
 void append_argument(std::wstring& command_line, const std::wstring& argument) {
     if (!command_line.empty()) {
         command_line += L' ';
@@ -905,6 +921,12 @@ bool Win32Backend::start_process(const std::string& exe_path, const std::vector<
     }
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
+    if (::GetConsoleCP() == 0 && is_console_program(path)) {
+        // Tashdeb has no console to share, so the target gets a window of its own. The
+        // keyboard stays with Tashdeb.
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+        startup.wShowWindow = SW_SHOWNOACTIVATE;
+    }
     PROCESS_INFORMATION info{};
     // Without this, Windows opens a message box for a file that is no program, and the call
     // does not return until somebody closes it.

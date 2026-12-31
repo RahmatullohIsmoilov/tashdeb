@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(tashdeb VERSION 0.1.0 LANGUAGES C CXX)
+project(tashdeb VERSION 0.1.1 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   message(FATAL_ERROR "Tashdeb supports x86_64 targets only (got ${CMAKE_SYSTEM_PROCESSOR}).")
@@ -165,6 +165,9 @@ target_link_libraries(tashdeb PRIVATE
   tashdeb_ui tashdeb_imgui SDL2::SDL2main SDL2::SDL2-static ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(tashdeb PRIVATE dbghelp)
+endif()
+if(MSVC)
+  target_sources(tashdeb PRIVATE src/tashdeb.manifest)
 endif()
 if(NOT MSVC)
   # Stripped, and without a libstdc++ of a certain version on the user's system.
