@@ -23,11 +23,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Link-time optimization for everything in a Release build, dependencies included.
+# Link-time optimization in a Release build. MSVC gets it for Tashdeb's own code only:
+# with the dependencies included, its linker never finished.
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT TASHDEB_HAVE_LTO LANGUAGES C CXX)
-if(TASHDEB_HAVE_LTO)
+if(TASHDEB_HAVE_LTO AND NOT MSVC)
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 endif()
 
@@ -104,6 +105,10 @@ target_include_directories(tashdeb_imgui SYSTEM PUBLIC
   "${imgui_SOURCE_DIR}"
   "${imgui_SOURCE_DIR}/backends")
 target_link_libraries(tashdeb_imgui PUBLIC SDL2::SDL2-static)
+
+if(TASHDEB_HAVE_LTO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)  # for the targets below
+endif()
 
 # ---------------------------------------------------------------------------
 # Tashdeb

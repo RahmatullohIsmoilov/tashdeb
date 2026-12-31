@@ -13,6 +13,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install display headers
@@ -35,6 +36,7 @@ jobs:
   # Built on an older system, because a program needs at least the glibc it was built with.
   linux-package:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     container:
       image: debian:12
       options: --cap-add SYS_PTRACE --security-opt seccomp=unconfined
@@ -68,6 +70,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: cmake -B build

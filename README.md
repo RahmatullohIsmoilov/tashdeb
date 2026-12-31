@@ -6,7 +6,7 @@ Tashdeb is a native C++20 debugger and real-time bit-flow visualizer built with 
 
 ## Download
 
-Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilov/tashdeb/releases) page has ready-made builds: `tashdeb-windows-x64.zip` for Windows and `tashdeb-linux-x86_64.tar.gz` for Linux. Unpack one and run this in its folder:
+Once a version is released, the [Releases](https://github.com/RahmatullohIsmoilov/tashdeb/releases) page has ready-made builds: `tashdeb-windows-x64.zip` for Windows and `tashdeb-linux-x86_64.tar.gz` for Linux with glibc 2.36 or newer, such as Ubuntu 24.04 and Debian 12. Unpack one and run this in its folder:
 
 ```bash
 # Linux
